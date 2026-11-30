@@ -3,6 +3,20 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+# [7.2.0](https://github.com/node-opcua/node-opcua-pki/compare/v7.1.6...v7.2.0) (2026-11-30)
+
+### Bug Fixes
+
+* **pki:** initialize() waits for a running call (thanks Mehdi Cherif) ([a0f1bd8](https://github.com/node-opcua/node-opcua-pki/commit/a0f1bd832f29c2fe5aea9d7ff1865f7ac0b337c1)), closes [#64](https://github.com/node-opcua/node-opcua-pki/issues/64) [#65](https://github.com/node-opcua/node-opcua-pki/issues/65)
+* **pki:** treat a well-formed certificate with any key as unknown ([20022c3](https://github.com/node-opcua/node-opcua-pki/commit/20022c35d8720b320600ada0bf56333b4e87b4d8))
+
+### Features
+
+* **ca:** a certificate authority with an elliptic curve private key ([6275d52](https://github.com/node-opcua/node-opcua-pki/commit/6275d52517dc6d779c43c1335da6985c310fdceb))
+* **pki:** a CertificateManager with an elliptic curve private key ([8e92ede](https://github.com/node-opcua/node-opcua-pki/commit/8e92ede2b532bb4513ce92636e446605adc53707))
+* **pki:** an opaque elliptic curve key in the CertificateManager ([d774740](https://github.com/node-opcua/node-opcua-pki/commit/d774740ef64b5a01178ecf2816a59b0bf23a04fb))
+
+
 ## [7.1.6](https://github.com/node-opcua/node-opcua-pki/compare/v7.1.5...v7.1.6) (2026-11-10)
 
 **Note:** Version bump only for package node-opcua-pki-project
