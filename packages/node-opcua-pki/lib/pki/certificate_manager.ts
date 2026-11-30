@@ -14,6 +14,7 @@ import { drainPendingLocks, withLock } from "@ster5/global-mutex";
 import chalk from "chalk";
 import chokidar, { type FSWatcher as ChokidarFSWatcher, type ChokidarOptions } from "chokidar";
 import {
+    type AnyCurvePrivateKeyAlgorithm,
     asn1,
     type CaSigner,
     type Certificate,
@@ -21,10 +22,12 @@ import {
     type CertificateRevocationList,
     type CertificateRevocationListInfo,
     caSignerFromKeyOperations,
+    caSignerFromPrivateKey,
     type DER,
     exploreCertificate,
     exploreCertificateRevocationList,
     generatePrivateKeyFile,
+    getPrivateKeyType,
     type IKeyOperations,
     keyOperationsFromPrivateKey,
     type LocalKeyOperations,
@@ -263,13 +266,107 @@ export interface AddCertificateValidationOptions {
     maxChainLength?: number;
 }
 
+/** The curves an elliptic curve private key can be generated on. */
+const SUPPORTED_CURVES: ReadonlySet<string> = new Set([
+    "prime256v1",
+    "secp384r1",
+    "secp521r1",
+    "brainpoolP256r1",
+    "brainpoolP384r1",
+    "brainpoolP512r1"
+]);
+
+const RSA_KEY_SIZES: ReadonlySet<number> = new Set([1024, 2048, 3072, 4096]);
+
+/** Asks for an RSA private key of `modulusLength` bits. */
+export interface RsaPrivateKeyAlgorithm {
+    type: "rsa";
+    modulusLength: KeySize;
+}
+
+/**
+ * Which private key a {@link CertificateManager} generates when its store
+ * has none: an RSA key of a given size, or an elliptic curve key on one of
+ * `prime256v1`, `secp384r1`, `secp521r1`, `brainpoolP256r1`,
+ * `brainpoolP384r1` and `brainpoolP512r1`.
+ */
+export type PrivateKeyAlgorithm = RsaPrivateKeyAlgorithm | AnyCurvePrivateKeyAlgorithm;
+
+/**
+ * What a private key is, read from the key itself: see
+ * {@link CertificateManager.getPrivateKeyDescription}.
+ */
+export type PrivateKeyDescription =
+    | { type: "rsa"; modulusLength: number }
+    | { type: "ec"; namedCurve: string }
+    | { type: "other"; name: string };
+
+/** Checks a `keyAlgorithm` option and returns a copy that the caller cannot change afterwards. */
+function checkedKeyAlgorithm(keyAlgorithm: PrivateKeyAlgorithm): PrivateKeyAlgorithm {
+    if (keyAlgorithm?.type === "rsa") {
+        if (!RSA_KEY_SIZES.has(keyAlgorithm.modulusLength)) {
+            throw new Error(`CertificateManager: Unsupported RSA key size: ${keyAlgorithm.modulusLength}`);
+        }
+        return { type: "rsa", modulusLength: keyAlgorithm.modulusLength };
+    }
+    if (keyAlgorithm?.type === "ec" && typeof keyAlgorithm.namedCurve === "string") {
+        // refused here and not when a key is generated: a store that already
+        // has a key never generates one, and would hide the mistake
+        if (!SUPPORTED_CURVES.has(keyAlgorithm.namedCurve)) {
+            throw new Error(`CertificateManager: Unsupported elliptic curve: ${keyAlgorithm.namedCurve}`);
+        }
+        return { type: "ec", namedCurve: keyAlgorithm.namedCurve };
+    }
+    throw new Error(
+        'CertificateManager: \'keyAlgorithm\' must be of the form { type: "rsa", modulusLength } or { type: "ec", namedCurve }'
+    );
+}
+
+function describePrivateKey(privateKey: PrivateKey): PrivateKeyDescription {
+    const type = getPrivateKeyType(privateKey);
+    const details = (privateKey.hidden as unknown as { asymmetricKeyDetails?: { namedCurve?: string; modulusLength?: number } })
+        .asymmetricKeyDetails;
+    if (type === "rsa" && details?.modulusLength) {
+        return { type: "rsa", modulusLength: details.modulusLength };
+    }
+    if (type === "ec" && details?.namedCurve) {
+        return { type: "ec", namedCurve: details.namedCurve };
+    }
+    return { type: "other", name: String(type) };
+}
+
+function inWords(key: PrivateKeyAlgorithm | PrivateKeyDescription): string {
+    switch (key.type) {
+        case "rsa":
+            return `an RSA key of ${key.modulusLength} bits`;
+        case "ec":
+            return `an elliptic curve key on ${key.namedCurve}`;
+        default:
+            return `a key of type "${key.name}"`;
+    }
+}
+
 /**
  * Options for creating a {@link CertificateManager}.
  */
 export interface CertificateManagerOptions {
     /**
+     * Which private key to generate when the store has none:
+     * `{ type: "rsa", modulusLength: 2048 }` or
+     * `{ type: "ec", namedCurve: "prime256v1" }`.
+     *
+     * It does not say what the key of the store *is*: a private key that is
+     * already there is kept as it is, whatever its type, and `initialize()`
+     * writes a warning when it is not the one asked for.
+     * {@link CertificateManager.getPrivateKeyDescription} tells what the
+     * key in use is.
+     * @defaultValue `{ type: "rsa", modulusLength: 2048 }`
+     */
+    keyAlgorithm?: PrivateKeyAlgorithm;
+    /**
      * RSA key size for generated private keys.
-     * @defaultValue 2048
+     * @deprecated use `keyAlgorithm: { type: "rsa", modulusLength }`. The
+     * two options cannot be given together.
      */
     keySize?: KeySize;
     /** Filesystem path where the PKI directory structure is stored. */
@@ -956,8 +1053,43 @@ export class CertificateManager extends EventEmitter {
         this.folderPoolingInterval = value;
     }
 
-    /** RSA key size used when generating the private key. */
-    public readonly keySize: KeySize;
+    /**
+     * The private key this store generates when it has none. It is what was
+     * asked for, not what the key of the store is: see
+     * {@link getPrivateKeyDescription} for that.
+     */
+    public readonly keyAlgorithm: PrivateKeyAlgorithm;
+    /** True when `keyAlgorithm` was given, and so can be compared with the key that is there. */
+    readonly #keyAlgorithmWasGiven: boolean;
+
+    /**
+     * The RSA key size this store generates.
+     *
+     * @deprecated read {@link keyAlgorithm}. A store that generates an
+     * elliptic curve key has no RSA key size: this property then throws,
+     * so that code which makes a new key from it fails and does not replace
+     * an elliptic curve key by an RSA one. Such code passes
+     * {@link keyGenerationAlgorithm} to `generatePrivateKeyFile`.
+     */
+    public get keySize(): KeySize {
+        if (this.keyAlgorithm.type !== "rsa") {
+            throw new Error(
+                "CertificateManager.keySize: this store generates " +
+                    `${inWords(this.keyAlgorithm)}, which has no RSA key size: read 'keyAlgorithm' or 'keyGenerationAlgorithm'`
+            );
+        }
+        return this.keyAlgorithm.modulusLength;
+    }
+
+    /**
+     * {@link keyAlgorithm} in the form `generatePrivateKeyFile` takes: a
+     * number of bits for an RSA key, the `{ type: "ec", namedCurve }`
+     * object for an elliptic curve key. Code that makes a new key for this
+     * store - to renew it, for example - passes this value.
+     */
+    public get keyGenerationAlgorithm(): KeySize | AnyCurvePrivateKeyAlgorithm {
+        return this.keyAlgorithm.type === "rsa" ? this.keyAlgorithm.modulusLength : this.keyAlgorithm;
+    }
     readonly #location: string;
     readonly #watchers: fs.FSWatcher[] = [];
     readonly #pendingUnrefs: Set<() => void> = new Set();
@@ -1004,13 +1136,25 @@ export class CertificateManager extends EventEmitter {
      */
     constructor(options: CertificateManagerOptions) {
         super();
-        options.keySize = options.keySize || 2048;
+        if (options.keyAlgorithm !== undefined && options.keySize !== undefined) {
+            throw new Error(
+                "CertificateManager: 'keySize' and 'keyAlgorithm' are mutually exclusive:" +
+                    " 'keySize' is the earlier form of 'keyAlgorithm: { type: \"rsa\", modulusLength }'"
+            );
+        }
+        this.#keyAlgorithmWasGiven = options.keyAlgorithm !== undefined;
+        // only the new option is checked: the value of the earlier keySize was
+        // never checked here, and a store opened with a size outside the four
+        // must open as it did before
+        this.keyAlgorithm =
+            options.keyAlgorithm !== undefined
+                ? checkedKeyAlgorithm(options.keyAlgorithm)
+                : { type: "rsa", modulusLength: options.keySize || 2048 };
         if (!options.location) {
             throw new Error("CertificateManager: missing 'location' option");
         }
 
         this.#location = makePath(options.location, "");
-        this.keySize = options.keySize;
 
         const v = options.addCertificateValidationOptions ?? {};
         this.#addCertValidation = {
@@ -1175,20 +1319,71 @@ export class CertificateManager extends EventEmitter {
             await this.#keyOperations.getKeyMetadata();
             return;
         }
-        await this.getPrivateKey();
+        this.#warnWhenKeyIsNotTheOneAskedFor(await this.getPrivateKey());
+    }
+
+    /**
+     * `keyAlgorithm` only says which key to generate: a private key that is
+     * already there is kept. When that key is of another type, or on another
+     * curve, the caller gets certificates it did not ask for - say so once,
+     * at `initialize()`.
+     */
+    #warnWhenKeyIsNotTheOneAskedFor(privateKey: PrivateKey): void {
+        // not for the default, and not for the earlier 'keySize': a store made
+        // long ago with another size must not start to write a line at each start
+        if (!this.#keyAlgorithmWasGiven) {
+            return;
+        }
+        const asked = this.keyAlgorithm;
+        const actual = describePrivateKey(privateKey);
+        const same =
+            (asked.type === "rsa" && actual.type === "rsa" && asked.modulusLength === actual.modulusLength) ||
+            (asked.type === "ec" && actual.type === "ec" && asked.namedCurve === actual.namedCurve);
+        if (same) {
+            return;
+        }
+        warningLog(
+            `CertificateManager: the private key of ${this.rootDir} is ${inWords(actual)}, and 'keyAlgorithm' asks for ${inWords(asked)}: a private key that exists is kept as it is`
+        );
+    }
+
+    /**
+     * What the private key in use is, read from the key itself: its type,
+     * and its size or its curve. This is the truth about the store;
+     * {@link keyAlgorithm} is only what it would generate.
+     *
+     * With `keyOperations` the key cannot be read: the answer comes from
+     * what the provider declares.
+     */
+    public async getPrivateKeyDescription(): Promise<PrivateKeyDescription> {
+        if (this.#keyOperations) {
+            const metadata = await this.#keyOperations.getKeyMetadata();
+            return { type: "rsa", modulusLength: metadata.modulusLength * 8 };
+        }
+        return describePrivateKey(await this.getPrivateKey());
     }
 
     /**
      * The key to hand to a certificate-issuance primitive: the raw
-     * {@link PrivateKey} for a local configuration, or a {@link CaSigner}
-     * adapted from `keyOperations` when the key is opaque — which requires
-     * the provider to implement `getPublicKey` (the adapter says so if not).
+     * {@link PrivateKey} for a local RSA key, or a {@link CaSigner} -
+     * adapted from `keyOperations` when the key is opaque (which requires
+     * the provider to implement `getPublicKey`; the adapter says so if
+     * not), or built over the key itself when it is an elliptic curve key.
+     *
+     * An elliptic curve key goes through a signer because the issuance
+     * primitives turn a raw key into a WebCrypto key, and WebCrypto does
+     * not know the brainpool curves. The signer signs with the key where
+     * it is, for every curve.
      */
     async #resolveSigningKey(): Promise<PrivateKey | CaSigner> {
         if (this.#keyOperations) {
             return caSignerFromKeyOperations(this.#keyOperations);
         }
-        return await this.getPrivateKey();
+        const privateKey = await this.getPrivateKey();
+        if (getPrivateKeyType(privateKey) === "ec") {
+            return caSignerFromPrivateKey(privateKey);
+        }
+        return privateKey;
     }
 
     /**
@@ -1735,7 +1930,7 @@ export class CertificateManager extends EventEmitter {
                     debugLog("generating private key ...");
                     //   setEnv("RANDFILE", this.randomFile);
                     const passphrase = await resolvePrivateKeyPassphrase(this.#privateKeyPassphrase);
-                    await generatePrivateKeyFile(this.privateKey, this.keySize, { passphrase });
+                    await generatePrivateKeyFile(this.privateKey, this.keyGenerationAlgorithm, { passphrase });
                     // seed the cache from the passphrase we already resolved,
                     // so a passphrase function is not called a second time below
                     this.#cachedPrivateKey = readPrivateKey(this.privateKey, passphrase);

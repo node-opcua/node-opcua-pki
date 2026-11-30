@@ -47,11 +47,20 @@ await cm.createSelfSignedCertificate({
 | Option                 | Type                                     | Description                                                                                                                                                  |
 | ---------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `location`             | `string`                                 | PKI directory path                                                                                                                                           |
-| `keySize`              | `1024\|2048\|3072\|4096`                 | RSA key size (default: `2048`)                                                                                                                               |
+| `keyAlgorithm`         | `{ type: "rsa", modulusLength }` or `{ type: "ec", namedCurve }` | Which private key to generate when the store has none (default: `{ type: "rsa", modulusLength: 2048 }`). The sizes are 1024, 2048, 3072 and 4096; the curves are `prime256v1`, `secp384r1`, `secp521r1`, `brainpoolP256r1`, `brainpoolP384r1` and `brainpoolP512r1`. A private key that is already in the store is kept as it is; `initialize()` writes a warning when it is not the one asked for. |
+| `keySize`              | `1024\|2048\|3072\|4096`                 | Deprecated: the earlier form of `keyAlgorithm: { type: "rsa", modulusLength }`. Cannot be given with `keyAlgorithm`.                                          |
 | `privateKeyPassphrase` | `string \| () => Promise<string>`        | Opt-in: encrypt the private key at rest; an existing plaintext key is encrypted in place, a wrong/missing passphrase fails `initialize()` closed. See [Private Key Protection](./private-key-protection.md). |
 | `privateKeyProvider`   | `{ getPrivateKey(): Promise<PrivateKey> }` | Opt-in: source the key from an HSM/KMS; no key file is written or read. See [Private Key Protection](./private-key-protection.md).                           |
 | `keyOperations`        | `IKeyOperations`                         | Opt-in: an opaque HSM/KMS-held key the manager can use but never read; `getPrivateKey()` throws, self-signed certificates and CSRs are signed inside the provider. See [Private Key Protection](./private-key-protection.md). |
 | `disableFileWatchers`  | `boolean`                                | Skip chokidar watchers (initial scan still runs); see [File Watching](#file-watching)                                                                          |
+
+Two things are kept apart. The property `keyAlgorithm` is what the store
+generates when it has no key; `keyGenerationAlgorithm` is the same value in
+the form `generatePrivateKeyFile` takes. The method
+`getPrivateKeyDescription()` reads the key in use and tells what it is:
+`{ type: "rsa", modulusLength }` or `{ type: "ec", namedCurve }`. The
+deprecated property `keySize` throws on a store that generates an elliptic
+curve key, which has no RSA key size.
 
 Private-key related methods: `getPrivateKey()` returns the in-memory
 `PrivateKey` (throws `PrivateKeyUnavailableError` when `keyOperations` is

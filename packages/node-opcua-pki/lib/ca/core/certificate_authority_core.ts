@@ -1679,15 +1679,16 @@ export class CertificateAuthorityCore {
         const csr = await readCertificateSigningRequest(certificateSigningRequestFilename);
         const csrInfo = exploreCertificateSigningRequest(csr);
 
-        const applicationUri = csrInfo.extensionRequest.subjectAltName.uniformResourceIdentifier
-            ? csrInfo.extensionRequest.subjectAltName.uniformResourceIdentifier[0]
-            : undefined;
+        // a request can ask for no extension at all, or for none that is a
+        // subjectAltName: both end here, with the same clear refusal
+        const subjectAltName = csrInfo.extensionRequest?.subjectAltName;
+        const applicationUri = subjectAltName?.uniformResourceIdentifier?.[0];
         if (typeof applicationUri !== "string") {
             throw new Error("Cannot find applicationUri in CSR");
         }
 
-        const dns = csrInfo.extensionRequest.subjectAltName.dNSName || [];
-        let ip = csrInfo.extensionRequest.subjectAltName.iPAddress || [];
+        const dns = subjectAltName?.dNSName || [];
+        let ip = subjectAltName?.iPAddress || [];
         ip = ip.map(octetStringToIpAddress);
 
         const sanOverride: Required<ProcessAltNamesParam> = { applicationUri, dns, ip };

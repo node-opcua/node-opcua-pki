@@ -230,6 +230,29 @@ const cm = new CertificateManager({ location: "./my_pki" });
 await cm.initialize();
 ```
 
+The private key is RSA 2048 by default. `keyAlgorithm` asks for another one:
+
+```typescript
+// an RSA key of another size
+new CertificateManager({ location: "./my_pki", keyAlgorithm: { type: "rsa", modulusLength: 4096 } });
+
+// an elliptic curve key
+const cm = new CertificateManager({
+    location: "./my_pki",
+    keyAlgorithm: { type: "ec", namedCurve: "prime256v1" },
+});
+await cm.initialize();
+
+await cm.getPrivateKeyDescription(); // { type: "ec", namedCurve: "prime256v1" }
+```
+
+The curves are `prime256v1`, `secp384r1`, `secp521r1`, `brainpoolP256r1`,
+`brainpoolP384r1` and `brainpoolP512r1`. The option says which key to
+generate: a private key that is already in the store is kept as it is, and
+`getPrivateKeyDescription()` tells what that key is. `keySize` is the earlier
+form of the RSA case. The `pki` command-line tool has no flag for an elliptic
+curve key yet.
+
 See also [Private Key Protection](./docs/private-key-protection.md) for the
 opt-in `privateKeyPassphrase` / `privateKeyProvider` options and the threat
 model.
