@@ -23,7 +23,6 @@ import {
     caSignerFromKeyOperations,
     type DER,
     exploreCertificate,
-    exploreCertificateInfo,
     exploreCertificateRevocationList,
     generatePrivateKeyFile,
     type IKeyOperations,
@@ -1350,9 +1349,14 @@ export class CertificateManager extends EventEmitter {
                 if (!this.untrustUnknownCertificate) {
                     return "Good";
                 }
-                // Verify structure before writing — don't persist invalid data
+                // Verify structure before writing — don't persist invalid data.
+                // exploreCertificate and not exploreCertificateInfo: the question
+                // here is "is this a certificate", not "is its key acceptable".
+                // A certificate with a key this stack does not use is unknown,
+                // not invalid: it goes to the rejected folder, where an
+                // administrator can see it, like any other unknown certificate.
                 try {
-                    exploreCertificateInfo(chain[0]);
+                    exploreCertificate(chain[0]);
                 } catch (_err) {
                     return "BadCertificateInvalid";
                 }
