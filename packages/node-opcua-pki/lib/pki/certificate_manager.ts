@@ -71,6 +71,13 @@ import {
     restrictPrivateFilePermissions
 } from "../toolbox/common2.js";
 import { debugLog, warningLog } from "../toolbox/debug.js";
+import {
+    checkedKeyAlgorithm,
+    describePrivateKey,
+    keyInWords,
+    type PrivateKeyAlgorithm,
+    type PrivateKeyDescription
+} from "../toolbox/key_algorithm.js";
 import { createCertificateSigningRequestAsync, createSelfSignedCertificate } from "../toolbox/without_openssl/index.js";
 
 import _simple_config_template from "./templates/simple_config_template.cnf.js";
@@ -271,85 +278,9 @@ export interface AddCertificateValidationOptions {
     maxChainLength?: number;
 }
 
-/** The curves an elliptic curve private key can be generated on. */
-const SUPPORTED_CURVES: ReadonlySet<string> = new Set([
-    "prime256v1",
-    "secp384r1",
-    "secp521r1",
-    "brainpoolP256r1",
-    "brainpoolP384r1",
-    "brainpoolP512r1"
-]);
-
-const RSA_KEY_SIZES: ReadonlySet<number> = new Set([1024, 2048, 3072, 4096]);
-
-/** Asks for an RSA private key of `modulusLength` bits. */
-export interface RsaPrivateKeyAlgorithm {
-    type: "rsa";
-    modulusLength: KeySize;
-}
-
-/**
- * Which private key a {@link CertificateManager} generates when its store
- * has none: an RSA key of a given size, or an elliptic curve key on one of
- * `prime256v1`, `secp384r1`, `secp521r1`, `brainpoolP256r1`,
- * `brainpoolP384r1` and `brainpoolP512r1`.
- */
-export type PrivateKeyAlgorithm = RsaPrivateKeyAlgorithm | AnyCurvePrivateKeyAlgorithm;
-
-/**
- * What a private key is, read from the key itself: see
- * {@link CertificateManager.getPrivateKeyDescription}.
- */
-export type PrivateKeyDescription =
-    | { type: "rsa"; modulusLength: number }
-    | { type: "ec"; namedCurve: string }
-    | { type: "other"; name: string };
-
-/** Checks a `keyAlgorithm` option and returns a copy that the caller cannot change afterwards. */
-function checkedKeyAlgorithm(keyAlgorithm: PrivateKeyAlgorithm): PrivateKeyAlgorithm {
-    if (keyAlgorithm?.type === "rsa") {
-        if (!RSA_KEY_SIZES.has(keyAlgorithm.modulusLength)) {
-            throw new Error(`CertificateManager: Unsupported RSA key size: ${keyAlgorithm.modulusLength}`);
-        }
-        return { type: "rsa", modulusLength: keyAlgorithm.modulusLength };
-    }
-    if (keyAlgorithm?.type === "ec" && typeof keyAlgorithm.namedCurve === "string") {
-        // refused here and not when a key is generated: a store that already
-        // has a key never generates one, and would hide the mistake
-        if (!SUPPORTED_CURVES.has(keyAlgorithm.namedCurve)) {
-            throw new Error(`CertificateManager: Unsupported elliptic curve: ${keyAlgorithm.namedCurve}`);
-        }
-        return { type: "ec", namedCurve: keyAlgorithm.namedCurve };
-    }
-    throw new Error(
-        'CertificateManager: \'keyAlgorithm\' must be of the form { type: "rsa", modulusLength } or { type: "ec", namedCurve }'
-    );
-}
-
-function describePrivateKey(privateKey: PrivateKey): PrivateKeyDescription {
-    const type = getPrivateKeyType(privateKey);
-    const details = (privateKey.hidden as unknown as { asymmetricKeyDetails?: { namedCurve?: string; modulusLength?: number } })
-        .asymmetricKeyDetails;
-    if (type === "rsa" && details?.modulusLength) {
-        return { type: "rsa", modulusLength: details.modulusLength };
-    }
-    if (type === "ec" && details?.namedCurve) {
-        return { type: "ec", namedCurve: details.namedCurve };
-    }
-    return { type: "other", name: String(type) };
-}
-
-function inWords(key: PrivateKeyAlgorithm | PrivateKeyDescription): string {
-    switch (key.type) {
-        case "rsa":
-            return `an RSA key of ${key.modulusLength} bits`;
-        case "ec":
-            return `an elliptic curve key on ${key.namedCurve}`;
-        default:
-            return `a key of type "${key.name}"`;
-    }
-}
+// the key option is shared with the CertificateAuthority: the types are
+// re-exported here, where they first appeared
+export type { PrivateKeyAlgorithm, PrivateKeyDescription, RsaPrivateKeyAlgorithm } from "../toolbox/key_algorithm.js";
 
 /**
  * Options for creating a {@link CertificateManager}.
@@ -1085,7 +1016,7 @@ export class CertificateManager extends EventEmitter {
         if (this.keyAlgorithm.type !== "rsa") {
             throw new Error(
                 "CertificateManager.keySize: this store generates " +
-                    `${inWords(this.keyAlgorithm)}, which has no RSA key size: read 'keyAlgorithm' or 'keyGenerationAlgorithm'`
+                    `${keyInWords(this.keyAlgorithm)}, which has no RSA key size: read 'keyAlgorithm' or 'keyGenerationAlgorithm'`
             );
         }
         return this.keyAlgorithm.modulusLength;
@@ -1160,7 +1091,7 @@ export class CertificateManager extends EventEmitter {
         // must open as it did before
         this.keyAlgorithm =
             options.keyAlgorithm !== undefined
-                ? checkedKeyAlgorithm(options.keyAlgorithm)
+                ? checkedKeyAlgorithm(options.keyAlgorithm, "CertificateManager")
                 : { type: "rsa", modulusLength: options.keySize || 2048 };
         if (!options.location) {
             throw new Error("CertificateManager: missing 'location' option");
@@ -1402,7 +1333,7 @@ export class CertificateManager extends EventEmitter {
             return;
         }
         warningLog(
-            `CertificateManager: the private key of ${this.rootDir} is ${inWords(actual)}, and 'keyAlgorithm' asks for ${inWords(asked)}: a private key that exists is kept as it is`
+            `CertificateManager: the private key of ${this.rootDir} is ${keyInWords(actual)}, and 'keyAlgorithm' asks for ${keyInWords(asked)}: a private key that exists is kept as it is`
         );
     }
 

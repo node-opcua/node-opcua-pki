@@ -35,6 +35,8 @@
  * (one level up) is the batteries-included subclass that picks one for you
  * and therefore does reference openssl.
  */
+// the key option of the CA: types only, so nothing of the toolbox comes with them
+export type { PrivateKeyAlgorithm, PrivateKeyDescription, RsaPrivateKeyAlgorithm } from "../../toolbox/key_algorithm.js";
 export type { CaBackend } from "./ca_backend.js";
 export * from "./ca_database.js";
 export * from "./certificate_authority_core.js";

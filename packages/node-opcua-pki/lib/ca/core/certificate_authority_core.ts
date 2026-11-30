@@ -37,7 +37,6 @@ import {
     exploreCertificateSigningRequest,
     generatePrivateKeyFile,
     type PrivateKey,
-    privateKeyToCryptoKey,
     readCertificatePEM,
     readCertificateSigningRequest,
     readPrivateKey,
@@ -68,6 +67,17 @@ import {
     restrictPrivateFilePermissions,
     warningLog
 } from "../../toolbox/index.js";
+import {
+    describePrivateKey,
+    describePublicKey,
+    isTheKeyAskedFor,
+    keyAlgorithmOfOptions,
+    keyInWords,
+    type PrivateKeyAlgorithm,
+    type PrivateKeyDescription,
+    signingKeyOf,
+    toKeyGenerationAlgorithm
+} from "../../toolbox/key_algorithm.js";
 import type { CaBackend } from "./ca_backend.js";
 import { CaDatabase, type IssuedCertificateRecord } from "./ca_database.js";
 
@@ -172,8 +182,24 @@ export type InstallCACertificateResult = { status: "success" } | { status: "erro
  * Options for creating a {@link CertificateAuthority}.
  */
 export interface CertificateAuthorityCoreOptions {
-    /** RSA key size for the CA private key. */
-    keySize: KeySize;
+    /**
+     * Which private key the CA generates when it has none:
+     * `{ type: "rsa", modulusLength: 2048 }` or
+     * `{ type: "ec", namedCurve: "secp384r1" }`, on a NIST or a brainpool
+     * curve. A CA key on a curve needs a backend that can sign with one,
+     * such as the native backend.
+     *
+     * A private key that is already there is kept as it is, and
+     * `initialize()` writes a warning when it is not the one asked for.
+     * @defaultValue `{ type: "rsa", modulusLength: 2048 }`
+     */
+    keyAlgorithm?: PrivateKeyAlgorithm;
+    /**
+     * RSA key size for the CA private key.
+     * @deprecated use `keyAlgorithm: { type: "rsa", modulusLength }`. The
+     * two options cannot be given together.
+     */
+    keySize?: KeySize;
     /** Filesystem path where the CA directory structure is stored. */
     location: string;
     /**
@@ -371,7 +397,16 @@ export interface GenerateKeyPairAndSignOptions {
     validityMs?: number;
     /** Certificate start date (default: now). */
     startDate?: Date;
-    /** RSA key size in bits (default: 2048). */
+    /**
+     * Which key to generate: `{ type: "rsa", modulusLength }` or
+     * `{ type: "ec", namedCurve }` (default: an RSA key of 2048 bits).
+     */
+    keyAlgorithm?: PrivateKeyAlgorithm;
+    /**
+     * RSA key size in bits.
+     * @deprecated use `keyAlgorithm: { type: "rsa", modulusLength }`. The
+     * two options cannot be given together.
+     */
     keySize?: KeySize;
 }
 
@@ -435,8 +470,34 @@ function validateRevocationUrl(url: string | undefined, fieldName: string): stri
 }
 
 export class CertificateAuthorityCore {
-    /** RSA key size used when generating the CA private key. */
-    public readonly keySize: KeySize;
+    /**
+     * The private key this CA generates when it has none. It is what was
+     * asked for, not what the key of the CA is.
+     */
+    public readonly keyAlgorithm: PrivateKeyAlgorithm;
+    /** True when `keyAlgorithm` was given, and so can be compared with the key that is there. */
+    readonly #keyAlgorithmWasGiven: boolean;
+
+    /**
+     * The RSA key size this CA generates.
+     *
+     * @deprecated read {@link keyAlgorithm}. A CA that generates an
+     * elliptic curve key has no RSA key size: this property then throws.
+     */
+    public get keySize(): KeySize {
+        if (this.keyAlgorithm.type !== "rsa") {
+            throw new Error(
+                "CertificateAuthority.keySize: this CA generates " +
+                    `${keyInWords(this.keyAlgorithm)}, which has no RSA key size: read 'keyAlgorithm' or 'keyGenerationAlgorithm'`
+            );
+        }
+        return this.keyAlgorithm.modulusLength;
+    }
+
+    /** {@link keyAlgorithm} in the form `generatePrivateKeyFile` takes. */
+    public get keyGenerationAlgorithm(): ReturnType<typeof toKeyGenerationAlgorithm> {
+        return toKeyGenerationAlgorithm(this.keyAlgorithm);
+    }
     /** Root filesystem path of the CA directory structure. */
     public readonly location: string;
     /** X.500 subject of the CA certificate. */
@@ -464,9 +525,9 @@ export class CertificateAuthorityCore {
 
     constructor(options: CertificateAuthorityCoreOptions) {
         assert(Object.prototype.hasOwnProperty.call(options, "location"));
-        assert(Object.prototype.hasOwnProperty.call(options, "keySize"));
         this.location = options.location;
-        this.keySize = options.keySize || 2048;
+        this.#keyAlgorithmWasGiven = options.keyAlgorithm !== undefined;
+        this.keyAlgorithm = keyAlgorithmOfOptions(options, "CertificateAuthority");
         this.subject = new Subject(options.subject || defaultSubject);
         this._issuerCA = options.issuerCA;
         this.#privateKeyPassphrase = options.privateKeyPassphrase;
@@ -498,6 +559,14 @@ export class CertificateAuthorityCore {
             throw new Error(
                 "CertificateAuthority: this backend cannot sign with an external signer - " +
                     "it loads its key from a file. Use a backend that supports one, such as NativeCaBackend."
+            );
+        }
+        if (this.keyAlgorithm.type === "ec" && !options.signer && !options.backend.supportsEllipticCurveCaKey) {
+            // refused up front, as an external signer is: a CA directory with a
+            // key that its backend cannot sign with must not come to exist
+            throw new Error(
+                "CertificateAuthority: this backend signs with an RSA CA key only, and 'keyAlgorithm' asks for " +
+                    `${keyInWords(this.keyAlgorithm)}. Use a backend that can sign with one, such as NativeCaBackend.`
             );
         }
         this.#backend = options.backend;
@@ -607,6 +676,21 @@ export class CertificateAuthorityCore {
     }
 
     /**
+     * What the key this CA signs with is: its type, and its size or its
+     * curve. This is the truth about the CA; {@link keyAlgorithm} is only
+     * what it would generate.
+     *
+     * It is read from the key on disk, or, with an external signer, from
+     * the public key that the signer gives.
+     */
+    public async getPrivateKeyDescription(): Promise<PrivateKeyDescription> {
+        if (this.#signer) {
+            return describePublicKey(await this.#signer.getPublicKey());
+        }
+        return describePrivateKey(await this.getPrivateKey());
+    }
+
+    /**
      * Does `cert` certify the key this CA signs with? With the key on disk
      * that is a private-key match; with a signer there is no private key to
      * match, so compare the certified public key against the signer's own -
@@ -634,15 +718,16 @@ export class CertificateAuthorityCore {
     /**
      * @internal The key every signing operation goes through. An injected
      * {@link CaSigner} is returned as-is; otherwise the on-disk key is read
-     * (and decrypted) and handed over as a plain `CryptoKey`. Both are
-     * accepted by the `node-opcua-crypto` signing primitives, so callers
-     * never branch on which one they got.
+     * (and decrypted) and handed over as a plain `CryptoKey` when it is an
+     * RSA key, or as a signer over the key when it is on an elliptic curve.
+     * Both are accepted by the `node-opcua-crypto` signing primitives, so
+     * callers never branch on which one they got.
      */
     public async _getSigningKey(): Promise<CryptoKey | CaSigner> {
         if (this.#signer) {
             return this.#signer;
         }
-        return privateKeyToCryptoKey(await this.getPrivateKey());
+        return await signingKeyOf(await this.getPrivateKey());
     }
 
     /**
@@ -694,7 +779,29 @@ export class CertificateAuthorityCore {
             const plaintextKey = readPrivateKey(this.privateKey);
             await this.#rewritePrivateKeyFile(plaintextKey, await this._privateKeyPassphrase());
         }
-        await this.getPrivateKey();
+        this.#checkTheKeyThatIsThere(await this.getPrivateKey());
+    }
+
+    /**
+     * A private key that exists is kept, whatever `keyAlgorithm` says. Two
+     * things are checked on it: that the backend can sign with it, which
+     * is an error when it cannot, and that it is the key that was asked
+     * for, which is a warning when it is not.
+     */
+    #checkTheKeyThatIsThere(privateKey: PrivateKey): void {
+        const actual = describePrivateKey(privateKey);
+        if (actual.type === "ec" && !this.#backend.supportsEllipticCurveCaKey) {
+            throw new Error(
+                `CertificateAuthority: the private key of this CA is ${keyInWords(actual)}, and this backend signs with an RSA CA key only. ` +
+                    "Use a backend that can sign with one, such as NativeCaBackend."
+            );
+        }
+        if (this.#keyAlgorithmWasGiven && !isTheKeyAskedFor(this.keyAlgorithm, actual)) {
+            warningLog(
+                `CertificateAuthority: the private key of ${this.rootDir} is ${keyInWords(actual)}, ` +
+                    `and 'keyAlgorithm' asks for ${keyInWords(this.keyAlgorithm)}: a private key that exists is kept as it is`
+            );
+        }
     }
 
     /**
@@ -1019,14 +1126,14 @@ export class CertificateAuthorityCore {
      */
     async #createEphemeralKeyAndCsr(
         tmpDir: string,
-        keySize: KeySize,
+        keyAlgorithm: ReturnType<typeof toKeyGenerationAlgorithm>,
         options: { applicationUri: string; subject?: SubjectOptions | string; dns?: string[]; ip?: string[] }
     ): Promise<{ privateKeyFile: string; csrFile: string }> {
         const privateKeyFile = path.join(tmpDir, "private_key.pem");
-        await generatePrivateKeyFile(privateKeyFile, keySize);
+        await generatePrivateKeyFile(privateKeyFile, keyAlgorithm);
 
         const { csr } = await createCertificateSigningRequest({
-            privateKey: await privateKeyToCryptoKey(readPrivateKey(privateKeyFile)),
+            privateKey: await signingKeyOf(readPrivateKey(privateKeyFile)),
             subject: options.subject ? new Subject(options.subject).toString() : undefined,
             applicationUri: options.applicationUri,
             dns: options.dns ?? [],
@@ -1042,13 +1149,13 @@ export class CertificateAuthorityCore {
         certificateDer: Buffer;
         privateKey: PrivateKey;
     }> {
-        const keySize = options.keySize ?? 2048;
+        const keyAlgorithm = toKeyGenerationAlgorithm(keyAlgorithmOfOptions(options, "CertificateAuthority"));
         const startDate = options.startDate ?? new Date();
         const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "pki-keygen-"));
 
         try {
             // 1. Ephemeral key + CSR, both in process
-            const { privateKeyFile, csrFile } = await this.#createEphemeralKeyAndCsr(tmpDir, keySize, options);
+            const { privateKeyFile, csrFile } = await this.#createEphemeralKeyAndCsr(tmpDir, keyAlgorithm, options);
 
             // 4. Sign the CSR with this CA — validityMs takes precedence
             // over validity when both are provided (adjustDate handles it).
@@ -1090,14 +1197,14 @@ export class CertificateAuthorityCore {
      * @returns the PFX as a `Buffer`
      */
     public async generateKeyPairAndSignPFX(options: GenerateKeyPairAndSignPFXOptions): Promise<Buffer> {
-        const keySize = options.keySize ?? 2048;
+        const keyAlgorithm = toKeyGenerationAlgorithm(keyAlgorithmOfOptions(options, "CertificateAuthority"));
         const startDate = options.startDate ?? new Date();
         const passphrase = options.passphrase ?? "";
         const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "pki-keygen-pfx-"));
 
         try {
             // 1. Ephemeral key + CSR, both in process
-            const { privateKeyFile, csrFile } = await this.#createEphemeralKeyAndCsr(tmpDir, keySize, options);
+            const { privateKeyFile, csrFile } = await this.#createEphemeralKeyAndCsr(tmpDir, keyAlgorithm, options);
 
             // 4. Sign the CSR with this CA — validityMs takes precedence
             // over validity when both are provided (adjustDate handles it).
@@ -1253,11 +1360,13 @@ export class CertificateAuthorityCore {
         if (!signerBacked) {
             const privateKeyFilename = path.join(caRootDir, "private/cakey.pem");
 
-            displayTitle(`Generate the CA private Key - ${this.keySize}`);
+            displayTitle(`Generate the CA private Key - ${keyInWords(this.keyAlgorithm)}`);
             // The first step is to create your RSA Private Key.
             // This key is a 1025,2048,3072 or 2038 bit RSA key which is encrypted using
             // Triple-DES and stored in a PEM format so that it is readable as ASCII text.
-            await generatePrivateKeyFile(privateKeyFilename, this.keySize, { passphrase: await this._privateKeyPassphrase() });
+            await generatePrivateKeyFile(privateKeyFilename, this.keyGenerationAlgorithm, {
+                passphrase: await this._privateKeyPassphrase()
+            });
             restrictPrivateFilePermissions(privateKeyFilename, 0o600);
         }
 
@@ -1372,7 +1481,9 @@ export class CertificateAuthorityCore {
 
         // Generate private key
         if (!keyAvailable) {
-            await generatePrivateKeyFile(privateKeyFile, this.keySize, { passphrase: await this._privateKeyPassphrase() });
+            await generatePrivateKeyFile(privateKeyFile, this.keyGenerationAlgorithm, {
+                passphrase: await this._privateKeyPassphrase()
+            });
             restrictPrivateFilePermissions(privateKeyFile, 0o600);
         }
 
