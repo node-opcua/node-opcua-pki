@@ -31,7 +31,7 @@ export type Filename = string;
 /** Status of a certificate in the trust store. */
 export type CertificateStatus = "unknown" | "trusted" | "rejected";
 
-import type { CaSigner, CertificatePurpose, PrivateKey } from "node-opcua-crypto";
+import { type CaSigner, type CertificatePurpose, isCaSigner, type PrivateKey } from "node-opcua-crypto";
 import type { SubjectOptions } from "../misc/subject.js";
 
 /**
@@ -91,7 +91,9 @@ export interface CreateCertificateSigningRequestWithConfigOptions extends Create
  * a {@link PrivateKey} envelope has only `hidden`.
  */
 export function isOpaqueSigner(privateKey: Filename | PrivateKey | CaSigner): privateKey is CaSigner {
-    return typeof privateKey !== "string" && typeof (privateKey as CaSigner).sign === "function";
+    // isCaSigner also asks for a declared algorithm: a key operations object
+    // has sign() too, and it is not a signer
+    return typeof privateKey !== "string" && isCaSigner(privateKey as CaSigner);
 }
 
 /**

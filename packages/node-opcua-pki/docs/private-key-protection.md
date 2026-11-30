@@ -150,8 +150,10 @@ non-exportable, and every use of it is visible in that system's audit log.
 | Certificate renewal (CSR) | yes | yes | yes, signed inside the HSM |
 | Use when | the key may live on disk, encrypted | the key is stored elsewhere but may be exported | the key must be non-exportable |
 
-A provider implements `IKeyOperations` (re-exported from `node-opcua-pki`,
-defined in `node-opcua-crypto`). The minimal, KMS-style shape:
+A provider implements `IKeyOperations` for an RSA key, or `IEcKeyOperations`
+for a key on an elliptic curve (both re-exported from `node-opcua-pki`,
+defined in `node-opcua-crypto`). The elliptic curve shape is shown
+[below](#an-elliptic-curve-key). The minimal, KMS-style shape for RSA:
 
 ```typescript
 import type { AsymmetricDecryptParams, AsymmetricSignParams, IKeyOperations, KeyMetadata } from "node-opcua-pki";
@@ -322,3 +324,42 @@ Where a passphrase is involved (`createPFX`, `extract*FromPFX`,
 
 Security vulnerabilities should be reported privately as described in
 [SECURITY.md](../../../SECURITY.md).
+
+### An elliptic curve key
+
+A key on an elliptic curve has no modulus and cannot decrypt, so its provider
+implements `IEcKeyOperations`: sign, tell the curve, give the public key.
+
+```typescript
+import type { EcdsaSignParams, EcKeyMetadata, IEcKeyOperations } from "node-opcua-pki";
+
+class MyTpmEcKeyOperations implements IEcKeyOperations {
+    async sign(data: Uint8Array, params: EcdsaSignParams): Promise<Buffer> {
+        // params.hash: "SHA-256" | "SHA-384" | "SHA-512"
+        // the result is r || s (IEEE P1363), not DER: a backend that returns
+        // DER converts it with ecdsaSignatureDerToP1363 of node-opcua-crypto
+        return Buffer.from(await myTpm.signEcdsa({ handle: 0x81000001, data, hash: params.hash }));
+    }
+    async getKeyMetadata(): Promise<EcKeyMetadata> {
+        // declared, not inspected; signatureLength is 2 x the size of the curve in bytes
+        return { keyType: "EC", namedCurve: "prime256v1", signatureLength: 64 };
+    }
+    async getPublicKey(): Promise<ArrayBuffer> {
+        return await myTpm.readPublic(0x81000001); // SPKI DER
+    }
+}
+
+const cm = new CertificateManager({ location: "./pki", keyOperations: new MyTpmEcKeyOperations() });
+await cm.initialize();
+await cm.getPrivateKeyDescription(); // { type: "ec", namedCurve: "prime256v1" }
+```
+
+The curves are `prime256v1`, `secp384r1`, `secp521r1`, `brainpoolP256r1`,
+`brainpoolP384r1` and `brainpoolP512r1`. The manager verifies each signature
+with the public key of the provider before it uses it: a provider that signs
+with another key or another hash gets an error, not a certificate signing
+request that a CA refuses later.
+
+`getEcKeyOperations()` returns the provider, and `getKeyOperations()`, which
+is for an RSA key, throws. For a key on disk it is the reverse choice by the
+type of the key: `getPrivateKeyDescription()` tells which one applies.

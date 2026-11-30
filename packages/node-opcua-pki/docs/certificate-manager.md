@@ -51,7 +51,7 @@ await cm.createSelfSignedCertificate({
 | `keySize`              | `1024\|2048\|3072\|4096`                 | Deprecated: the earlier form of `keyAlgorithm: { type: "rsa", modulusLength }`. Cannot be given with `keyAlgorithm`.                                          |
 | `privateKeyPassphrase` | `string \| () => Promise<string>`        | Opt-in: encrypt the private key at rest; an existing plaintext key is encrypted in place, a wrong/missing passphrase fails `initialize()` closed. See [Private Key Protection](./private-key-protection.md). |
 | `privateKeyProvider`   | `{ getPrivateKey(): Promise<PrivateKey> }` | Opt-in: source the key from an HSM/KMS; no key file is written or read. See [Private Key Protection](./private-key-protection.md).                           |
-| `keyOperations`        | `IKeyOperations`                         | Opt-in: an opaque HSM/KMS-held key the manager can use but never read; `getPrivateKey()` throws, self-signed certificates and CSRs are signed inside the provider. See [Private Key Protection](./private-key-protection.md). |
+| `keyOperations`        | `IKeyOperations` or `IEcKeyOperations`   | Opt-in: an opaque HSM/KMS-held key, RSA or on an elliptic curve, the manager can use but never read; `getPrivateKey()` throws, self-signed certificates and CSRs are signed inside the provider. See [Private Key Protection](./private-key-protection.md). |
 | `disableFileWatchers`  | `boolean`                                | Skip chokidar watchers (initial scan still runs); see [File Watching](#file-watching)                                                                          |
 
 Two things are kept apart. The property `keyAlgorithm` is what the store

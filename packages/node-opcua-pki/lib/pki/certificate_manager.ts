@@ -15,21 +15,26 @@ import chalk from "chalk";
 import chokidar, { type FSWatcher as ChokidarFSWatcher, type ChokidarOptions } from "chokidar";
 import {
     type AnyCurvePrivateKeyAlgorithm,
+    type AnyKeyOperations,
     asn1,
     type CaSigner,
     type Certificate,
     type CertificateInternals,
     type CertificateRevocationList,
     type CertificateRevocationListInfo,
-    caSignerFromKeyOperations,
+    caSignerFromAnyKeyOperations,
     caSignerFromPrivateKey,
     type DER,
+    ecKeyOperationsFromPrivateKey,
     exploreCertificate,
     exploreCertificateRevocationList,
     generatePrivateKeyFile,
     getPrivateKeyType,
+    type IEcKeyOperations,
     type IKeyOperations,
+    isEcKeyOperations,
     keyOperationsFromPrivateKey,
+    type LocalEcKeyOperations,
     type LocalKeyOperations,
     makeSHA1Thumbprint,
     type PrivateKey,
@@ -430,7 +435,9 @@ export interface CertificateManagerOptions {
 
     /**
      * Use a private key this manager can never read: an opaque
-     * {@link IKeyOperations} provider (HSM, KMS, TPM, OS keystore, ...).
+     * {@link IKeyOperations} provider (HSM, KMS, TPM, OS keystore, ...) for
+     * an RSA key, or an {@link IEcKeyOperations} provider for a key on an
+     * elliptic curve.
      *
      * The distinction with `privateKeyProvider` matters: a
      * `privateKeyProvider` *sources raw key material* from elsewhere and
@@ -443,14 +450,17 @@ export interface CertificateManagerOptions {
      *   {@link CertificateManager.reencryptPrivateKey} throw
      *   `PrivateKeyUnavailableError` — there is no key material to return
      *   or rewrite, and no on-disk key is generated or expected;
-     * - {@link CertificateManager.getKeyOperations} returns this object;
+     * - {@link CertificateManager.getKeyOperations} returns this object
+     *   when it is an RSA provider, and
+     *   {@link CertificateManager.getEcKeyOperations} when it is an
+     *   elliptic curve provider;
      * - `initialize()` fails closed if the provider cannot answer
      *   `getKeyMetadata()` (unreachable HSM, misconfiguration);
      * - mutually exclusive with `privateKeyProvider` and
      *   `privateKeyPassphrase` — both describe key *material*, which an
      *   opaque configuration does not have.
      */
-    keyOperations?: IKeyOperations;
+    keyOperations?: AnyKeyOperations;
 }
 
 /**
@@ -1104,9 +1114,11 @@ export class CertificateManager extends EventEmitter {
     readonly #disableFileWatchers: boolean;
     readonly #privateKeyPassphrase?: PrivateKeyPassphrase;
     readonly #privateKeyProvider?: PrivateKeyProvider;
-    readonly #keyOperations?: IKeyOperations;
+    readonly #keyOperations?: AnyKeyOperations;
     /** The stable lazy wrap handed out by {@link getKeyOperations} for non-opaque configurations. */
     #lazyLocalKeyOperations?: IKeyOperations;
+    /** The stable lazy wrap handed out by {@link getEcKeyOperations} for non-opaque configurations. */
+    #lazyLocalEcKeyOperations?: IEcKeyOperations;
     /**
      * The on-disk key, decrypted once and kept for the instance's lifetime,
      * so the passphrase (or its resolver function) is consulted at most
@@ -1285,6 +1297,12 @@ export class CertificateManager extends EventEmitter {
      */
     public getKeyOperations(): IKeyOperations {
         if (this.#keyOperations) {
+            if (isEcKeyOperations(this.#keyOperations)) {
+                throw new Error(
+                    "CertificateManager.getKeyOperations: the key of this store is on an elliptic curve," +
+                        " and these are the operations of an RSA key: call getEcKeyOperations()"
+                );
+            }
             return this.#keyOperations;
         }
         if (!this.#lazyLocalKeyOperations) {
@@ -1306,6 +1324,47 @@ export class CertificateManager extends EventEmitter {
             };
         }
         return this.#lazyLocalKeyOperations;
+    }
+
+    /**
+     * The elliptic curve key of this store as an opaque
+     * {@link IEcKeyOperations}: the sibling of {@link getKeyOperations},
+     * which is for an RSA key. {@link getPrivateKeyDescription} tells which
+     * of the two the key in use needs.
+     *
+     * Returns the configured `keyOperations` object when it is an elliptic
+     * curve provider. Otherwise returns a stable lazy wrap over
+     * {@link getPrivateKey}: its methods resolve the key on first use, and
+     * fail with a clear error when that key is not on an elliptic curve.
+     */
+    public getEcKeyOperations(): IEcKeyOperations {
+        if (this.#keyOperations) {
+            if (!isEcKeyOperations(this.#keyOperations)) {
+                throw new Error(
+                    "CertificateManager.getEcKeyOperations: the key of this store is an RSA key," +
+                        " and these are the operations of an elliptic curve key: call getKeyOperations()"
+                );
+            }
+            return this.#keyOperations;
+        }
+        if (!this.#lazyLocalEcKeyOperations) {
+            let cached: { key: PrivateKey; ops: LocalEcKeyOperations } | undefined;
+            const resolve = async (): Promise<LocalEcKeyOperations> => {
+                const key = await this.getPrivateKey();
+                // keyed by identity, as in getKeyOperations: a provider that
+                // rotates the key yields a fresh wrap
+                if (!cached || cached.key !== key) {
+                    cached = { key, ops: ecKeyOperationsFromPrivateKey(key) };
+                }
+                return cached.ops;
+            };
+            this.#lazyLocalEcKeyOperations = {
+                sign: async (data, params) => (await resolve()).sign(data, params),
+                getKeyMetadata: async () => (await resolve()).getKeyMetadata(),
+                getPublicKey: async () => (await resolve()).getPublicKey()
+            };
+        }
+        return this.#lazyLocalEcKeyOperations;
     }
 
     /**
@@ -1358,7 +1417,9 @@ export class CertificateManager extends EventEmitter {
     public async getPrivateKeyDescription(): Promise<PrivateKeyDescription> {
         if (this.#keyOperations) {
             const metadata = await this.#keyOperations.getKeyMetadata();
-            return { type: "rsa", modulusLength: metadata.modulusLength * 8 };
+            return metadata.keyType === "EC"
+                ? { type: "ec", namedCurve: metadata.namedCurve }
+                : { type: "rsa", modulusLength: metadata.modulusLength * 8 };
         }
         return describePrivateKey(await this.getPrivateKey());
     }
@@ -1366,9 +1427,10 @@ export class CertificateManager extends EventEmitter {
     /**
      * The key to hand to a certificate-issuance primitive: the raw
      * {@link PrivateKey} for a local RSA key, or a {@link CaSigner} -
-     * adapted from `keyOperations` when the key is opaque (which requires
-     * the provider to implement `getPublicKey`; the adapter says so if
-     * not), or built over the key itself when it is an elliptic curve key.
+     * adapted from `keyOperations` when the key is opaque, RSA or elliptic
+     * curve (which requires the provider to implement `getPublicKey`; the
+     * adapter says so if not), or built over the key itself when it is an
+     * elliptic curve key.
      *
      * An elliptic curve key goes through a signer because the issuance
      * primitives turn a raw key into a WebCrypto key, and WebCrypto does
@@ -1377,7 +1439,8 @@ export class CertificateManager extends EventEmitter {
      */
     async #resolveSigningKey(): Promise<PrivateKey | CaSigner> {
         if (this.#keyOperations) {
-            return caSignerFromKeyOperations(this.#keyOperations);
+            // asks the provider what its key is, and builds the signer of that key type
+            return await caSignerFromAnyKeyOperations(this.#keyOperations);
         }
         const privateKey = await this.getPrivateKey();
         if (getPrivateKeyType(privateKey) === "ec") {
