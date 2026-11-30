@@ -26,8 +26,12 @@
 // key-operations provider (CertificateManagerOptions.keyOperations), without
 // depending on node-opcua-crypto directly
 export {
+    type AnyKeyOperations,
     type AsymmetricDecryptParams,
     type AsymmetricSignParams,
+    type EcdsaSignParams,
+    type EcKeyMetadata,
+    type IEcKeyOperations,
     type IKeyOperations,
     type KeyMetadata,
     PrivateKeyPassphraseRequiredError,
