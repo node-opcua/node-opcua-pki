@@ -1,6 +1,7 @@
+import fs from "node:fs";
 import path from "node:path";
-import "should";
-import { CertificateManager } from "node-opcua-pki";
+import { CertificateManager, CertificateManagerState } from "node-opcua-pki";
+import should from "should";
 import { beforeTest } from "./helpers";
 
 describe("Concurrency", function (this: Mocha.Suite) {
@@ -40,5 +41,44 @@ describe("Concurrency", function (this: Mocha.Suite) {
             workWithCertificateManager(4)
         ];
         await Promise.all(promises);
+    });
+
+    it("initialize() waits for a call that is still running on the same instance", async () => {
+        const location = path.join(testData.tmpFolder, "concurrency_same_instance");
+        const cm = new CertificateManager({ location });
+        try {
+            // two independent users of one shared manager, both awaiting their own call
+            const firstCall = cm.initialize();
+            await cm.initialize();
+
+            should(cm.state).eql(CertificateManagerState.Initialized);
+            should(fs.existsSync(cm.privateKey)).eql(true);
+            await cm.createSelfSignedCertificate({
+                applicationUri: "MY:APPLICATION:URI",
+                dns: ["my.domain.com"],
+                subject: "/CN=MyCommonName",
+                validity: 10,
+                startDate: new Date()
+            });
+            await firstCall;
+        } finally {
+            await cm.dispose();
+        }
+    });
+
+    it("initialize() reports the failure of the running call to every caller", async () => {
+        const location = path.join(testData.tmpFolder, "concurrency_failing_initialize");
+        const cm = new CertificateManager({
+            location,
+            privateKeyPassphrase: async () => {
+                throw new Error("the passphrase is not available");
+            }
+        });
+
+        const outcomes = await Promise.allSettled([cm.initialize(), cm.initialize()]);
+
+        should(outcomes.map((o) => o.status)).eql(["rejected", "rejected"]);
+        should(cm.state).eql(CertificateManagerState.Uninitialized);
+        await cm.dispose();
     });
 });
