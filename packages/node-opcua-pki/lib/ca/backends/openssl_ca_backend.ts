@@ -113,6 +113,8 @@ export class OpenSslCaBackend implements CaBackend {
 
     /** The openssl CLI loads its key from a file, so it cannot call out to an HSM. */
     public readonly supportsExternalSigner = false;
+    /** This backend keeps to an RSA CA key: a CA key on a curve goes through the native backend. */
+    public readonly supportsEllipticCurveCaKey = false;
 
     public async preflight(): Promise<void> {
         await ensure_openssl_installed();

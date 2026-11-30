@@ -51,6 +51,14 @@ export interface CaBackend {
     readonly supportsExternalSigner: boolean;
 
     /**
+     * Whether this backend can sign with a CA key that is on an elliptic
+     * curve. Absent or `false` for a backend that signs with an RSA CA key
+     * only, so the CA can refuse such a key up front, with a clear error,
+     * and not fail in the middle of an operation.
+     */
+    readonly supportsEllipticCurveCaKey?: boolean;
+
+    /**
      * Check whatever this backend needs before it can do any work, and
      * throw if it is missing. `CertificateAuthority` calls it before
      * delegating, so a missing prerequisite is reported once, up front,

@@ -31,12 +31,12 @@ import {
     createCertificateSigningRequest,
     createCrl,
     isCaSigner,
-    privateKeyToCryptoKey,
     readPrivateKey,
     Subject,
     x509
 } from "node-opcua-crypto";
 import { displaySubtitle, displayTitle, type Params, type ProcessAltNamesParam } from "../../toolbox/index.js";
+import { signingKeyOf } from "../../toolbox/key_algorithm.js";
 import type { CaBackend } from "../core/ca_backend.js";
 import { CaDatabase } from "../core/ca_database.js";
 import type { CertificateAuthorityCore } from "../core/certificate_authority_core.js";
@@ -46,7 +46,10 @@ const CA_CERT_VALIDITY_DAYS = 3650;
 
 const RSA_SHA256: CaSignAlgorithm = { name: "RSASSA-PKCS1-v1_5", hash: { name: "SHA-256" } };
 
-/** A signer declares its own algorithm; a raw key is always the RSA/SHA-256 this CA generates. */
+/**
+ * A signer declares its own algorithm. A raw key is always an RSA key, signed
+ * with SHA-256: an elliptic curve key arrives here as a signer (see signingKeyOf).
+ */
 function signingAlgorithmOf(key: CryptoKey | CaSigner): CaSignAlgorithm {
     return isCaSigner(key) ? key.algorithm : RSA_SHA256;
 }
@@ -155,6 +158,7 @@ export class NativeCaBackend implements CaBackend {
     /** Nothing to check: this backend spawns no process and needs no tool on PATH. */
     /** Signing goes through `ca._getSigningKey()`, which may be an external signer. */
     public readonly supportsExternalSigner = true;
+    public readonly supportsEllipticCurveCaKey = true;
 
     public async preflight(): Promise<void> {
         // intentionally empty
@@ -286,7 +290,7 @@ export class NativeCaBackend implements CaBackend {
         params: Params
     ): Promise<void> {
         displaySubtitle("- the certificate signing request");
-        const key = await privateKeyToCryptoKey(readPrivateKey(privateKeyFile, await ca._privateKeyPassphrase()));
+        const key = await signingKeyOf(readPrivateKey(privateKeyFile, await ca._privateKeyPassphrase()));
         const { csr } = await createCertificateSigningRequest({
             privateKey: key,
             subject: params.subject ? new Subject(params.subject).toString() : ca.subject.toString(),
@@ -308,7 +312,7 @@ export class NativeCaBackend implements CaBackend {
             issuerName: request.subjectName,
             issuerPublicKey: request.publicKey,
             signingKey: key,
-            signingAlgorithm: RSA_SHA256,
+            signingAlgorithm: signingAlgorithmOf(key),
             serialNumber,
             notBefore,
             notAfter,
