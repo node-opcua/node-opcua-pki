@@ -1647,16 +1647,27 @@ export class CertificateManager extends EventEmitter {
      * private key (if missing), and start file-system watchers.
      *
      * This method is idempotent — subsequent calls are no-ops.
+     * A call made while another one is still running on the same
+     * instance waits for it and gets the same outcome.
      * It must be called before any certificate operations.
      */
-    public async initialize(): Promise<void> {
+    public initialize(): Promise<void> {
+        if (this.#initializingPromise) {
+            return this.#initializingPromise;
+        }
         if (this.state !== CertificateManagerState.Uninitialized) {
-            return;
+            return Promise.resolve();
         }
         this.state = CertificateManagerState.Initializing;
-        this.#initializingPromise = this.#initialize();
+        // one promise for every caller: it settles only once the state is
+        // final, so nobody resumes while the state is still Initializing
+        this.#initializingPromise = this.#initializeAndSettleState();
+        return this.#initializingPromise;
+    }
+
+    async #initializeAndSettleState(): Promise<void> {
         try {
-            await this.#initializingPromise;
+            await this.#initialize();
         } catch (err) {
             // Fail closed but not stuck: a failed initialize() (typically a
             // wrong or missing private-key passphrase) must leave the
