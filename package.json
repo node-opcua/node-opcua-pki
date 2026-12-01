@@ -41,7 +41,7 @@
     "author": "Etienne Rossignon",
     "license": "MIT",
     "devDependencies": {
-        "@biomejs/biome": "^2.6.6",
+        "@biomejs/biome": "^2.6.9",
         "@types/byline": "^4.2.36",
         "@types/command-line-args": "^5.2.3",
         "@types/command-line-usage": "^5.0.4",
@@ -51,7 +51,7 @@
         "@types/sinon": "^22.0.2",
         "@types/yauzl": "^3.4.0",
         "husky": "^9.1.7",
-        "lint-staged": "^17.6.0",
+        "lint-staged": "^17.6.3",
         "mocha": "^12.0.3",
         "node-dir": "^0.1.17",
         "should": "^13.2.3",
