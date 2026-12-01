@@ -68,6 +68,9 @@ jobs:
       - name: Check published package shape
         run: npm run check:package
 
+      - name: Check that the public API only gains members
+        run: npm run check:api
+
   # ── Alpine (OpenSSL 3.5.x) ──────────────────────────────────────
   # Alpine ships OpenSSL 3.5+ which enforces stricter X.509 extension
   # validation (e.g. authorityKeyIdentifier=keyid:always fails during

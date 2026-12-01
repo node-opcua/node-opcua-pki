@@ -17,37 +17,24 @@ import {
     type AnyCurvePrivateKeyAlgorithm,
     type AnyKeyOperations,
     asn1,
-    type CaSigner,
     type Certificate,
     type CertificateInternals,
     type CertificateRevocationList,
     type CertificateRevocationListInfo,
-    caSignerFromAnyKeyOperations,
-    caSignerFromPrivateKey,
     type DER,
-    ecKeyOperationsFromPrivateKey,
     exploreCertificate,
     exploreCertificateRevocationList,
-    generatePrivateKeyFile,
-    getPrivateKeyType,
     type IEcKeyOperations,
     type IKeyOperations,
-    isEcKeyOperations,
-    keyOperationsFromPrivateKey,
-    type LocalEcKeyOperations,
-    type LocalKeyOperations,
     makeSHA1Thumbprint,
     type PrivateKey,
-    PrivateKeyUnavailableError,
     readCertificateChain,
     readCertificateChainAsync,
     readCertificateRevocationList,
-    readPrivateKey,
     split_der,
     toPem,
     verifyCertificateSignature,
     verifyCrlIssuedByCertificate,
-    writePrivateKeyFile,
     x509
 } from "node-opcua-crypto";
 
@@ -55,31 +42,17 @@ import type { SubjectOptions } from "../misc/subject.js";
 import type {
     CertificateStatus,
     CreateSelfSignCertificateParam,
-    CreateSelfSignCertificateWithConfigParam,
     Filename,
     KeySize,
     PrivateKeyPassphrase,
     PrivateKeyProvider,
     Thumbprint
 } from "../toolbox/common.js";
-import { resolvePrivateKeyPassphrase } from "../toolbox/common.js";
-import {
-    ensurePrivateDirectory,
-    isEncryptedPrivateKeyFile,
-    makePath,
-    mkdirRecursiveSync,
-    restrictPrivateFilePermissions
-} from "../toolbox/common2.js";
+import { ensurePrivateDirectory, makePath, mkdirRecursiveSync } from "../toolbox/common2.js";
 import { debugLog, warningLog } from "../toolbox/debug.js";
-import {
-    checkedKeyAlgorithm,
-    describePrivateKey,
-    keyInWords,
-    type PrivateKeyAlgorithm,
-    type PrivateKeyDescription
-} from "../toolbox/key_algorithm.js";
-import { createCertificateSigningRequestAsync, createSelfSignedCertificate } from "../toolbox/without_openssl/index.js";
+import type { PrivateKeyAlgorithm, PrivateKeyDescription } from "../toolbox/key_algorithm.js";
 
+import { CertificateSlot } from "./certificate_slot.js";
 import _simple_config_template from "./templates/simple_config_template.cnf.js";
 
 /**
@@ -1000,8 +973,6 @@ export class CertificateManager extends EventEmitter {
      * {@link getPrivateKeyDescription} for that.
      */
     public readonly keyAlgorithm: PrivateKeyAlgorithm;
-    /** True when `keyAlgorithm` was given, and so can be compared with the key that is there. */
-    readonly #keyAlgorithmWasGiven: boolean;
 
     /**
      * The RSA key size this store generates.
@@ -1013,13 +984,7 @@ export class CertificateManager extends EventEmitter {
      * {@link keyGenerationAlgorithm} to `generatePrivateKeyFile`.
      */
     public get keySize(): KeySize {
-        if (this.keyAlgorithm.type !== "rsa") {
-            throw new Error(
-                "CertificateManager.keySize: this store generates " +
-                    `${keyInWords(this.keyAlgorithm)}, which has no RSA key size: read 'keyAlgorithm' or 'keyGenerationAlgorithm'`
-            );
-        }
-        return this.keyAlgorithm.modulusLength;
+        return this.#slot.keySize;
     }
 
     /**
@@ -1029,7 +994,7 @@ export class CertificateManager extends EventEmitter {
      * store - to renew it, for example - passes this value.
      */
     public get keyGenerationAlgorithm(): KeySize | AnyCurvePrivateKeyAlgorithm {
-        return this.keyAlgorithm.type === "rsa" ? this.keyAlgorithm.modulusLength : this.keyAlgorithm;
+        return this.#slot.keyGenerationAlgorithm;
     }
     readonly #location: string;
     readonly #watchers: fs.FSWatcher[] = [];
@@ -1043,20 +1008,11 @@ export class CertificateManager extends EventEmitter {
     #initializingPromise?: Promise<void>;
     readonly #addCertValidation: Required<AddCertificateValidationOptions>;
     readonly #disableFileWatchers: boolean;
-    readonly #privateKeyPassphrase?: PrivateKeyPassphrase;
-    readonly #privateKeyProvider?: PrivateKeyProvider;
-    readonly #keyOperations?: AnyKeyOperations;
-    /** The stable lazy wrap handed out by {@link getKeyOperations} for non-opaque configurations. */
-    #lazyLocalKeyOperations?: IKeyOperations;
-    /** The stable lazy wrap handed out by {@link getEcKeyOperations} for non-opaque configurations. */
-    #lazyLocalEcKeyOperations?: IEcKeyOperations;
     /**
-     * The on-disk key, decrypted once and kept for the instance's lifetime,
-     * so the passphrase (or its resolver function) is consulted at most
-     * once. Cleared by `dispose()`. Not used when a provider is configured:
-     * the provider is the authority on the current key.
+     * The private key of this store and what is made with it. Every key
+     * member of this class asks it: the key code is in one place.
      */
-    #cachedPrivateKey?: PrivateKey;
+    readonly #slot: CertificateSlot;
 
     readonly #thumbs: Thumbs = {
         rejected: new Map(),
@@ -1079,20 +1035,7 @@ export class CertificateManager extends EventEmitter {
      */
     constructor(options: CertificateManagerOptions) {
         super();
-        if (options.keyAlgorithm !== undefined && options.keySize !== undefined) {
-            throw new Error(
-                "CertificateManager: 'keySize' and 'keyAlgorithm' are mutually exclusive:" +
-                    " 'keySize' is the earlier form of 'keyAlgorithm: { type: \"rsa\", modulusLength }'"
-            );
-        }
-        this.#keyAlgorithmWasGiven = options.keyAlgorithm !== undefined;
-        // only the new option is checked: the value of the earlier keySize was
-        // never checked here, and a store opened with a size outside the four
-        // must open as it did before
-        this.keyAlgorithm =
-            options.keyAlgorithm !== undefined
-                ? checkedKeyAlgorithm(options.keyAlgorithm, "CertificateManager")
-                : { type: "rsa", modulusLength: options.keySize || 2048 };
+        this.keyAlgorithm = CertificateSlot.keyAlgorithmFromOptions(options);
         if (!options.location) {
             throw new Error("CertificateManager: missing 'location' option");
         }
@@ -1108,21 +1051,34 @@ export class CertificateManager extends EventEmitter {
         };
 
         this.#disableFileWatchers = options.disableFileWatchers ?? process.env.OPCUA_PKI_DISABLE_FILE_WATCHERS === "true";
-        this.#privateKeyPassphrase = options.privateKeyPassphrase;
-        this.#privateKeyProvider = options.privateKeyProvider;
-        this.#keyOperations = options.keyOperations;
-        if (this.#keyOperations && this.#privateKeyProvider) {
-            throw new Error(
-                "CertificateManager: 'keyOperations' and 'privateKeyProvider' are mutually exclusive:" +
-                    " one hides the key, the other sources its material"
-            );
-        }
-        if (this.#keyOperations && this.#privateKeyPassphrase) {
-            throw new Error(
-                "CertificateManager: 'privateKeyPassphrase' is meaningless with 'keyOperations':" +
-                    " there is no key material for a passphrase to protect"
-            );
-        }
+        // the slot asks the store each time: a subclass that gives another path or another lock is followed
+        const store = this;
+        this.#slot = new CertificateSlot(
+            {
+                get rootDir() {
+                    return store.rootDir;
+                },
+                get configFile() {
+                    return store.configFile;
+                },
+                get privateKey() {
+                    return store.privateKey;
+                },
+                getPrivateKey() {
+                    return store.getPrivateKey();
+                },
+                withLock<T>(action: () => Promise<T>): Promise<T> {
+                    return store.withLock2(action);
+                }
+            },
+            {
+                keyAlgorithm: this.keyAlgorithm,
+                keyAlgorithmWasGiven: options.keyAlgorithm !== undefined,
+                privateKeyPassphrase: options.privateKeyPassphrase,
+                privateKeyProvider: options.privateKeyProvider,
+                keyOperations: options.keyOperations
+            }
+        );
 
         mkdirRecursiveSync(options.location);
 
@@ -1170,38 +1126,8 @@ export class CertificateManager extends EventEmitter {
      * authority on what the current key is.
      */
     public async getPrivateKey(): Promise<PrivateKey> {
-        if (this.#keyOperations) {
-            throw new PrivateKeyUnavailableError(
-                "CertificateManager.getPrivateKey is not available when keyOperations is configured:" +
-                    " the private key is held by the key-operations provider (HSM/KMS) and cannot be read" +
-                    " — use getKeyOperations() instead"
-            );
-        }
-        if (this.#privateKeyProvider) {
-            return await this.#privateKeyProvider.getPrivateKey();
-        }
-        if (this.#cachedPrivateKey) {
-            return this.#cachedPrivateKey;
-        }
-        if (!this.#privateKeyPromise) {
-            this.#privateKeyPromise = (async () => {
-                const passphrase = await resolvePrivateKeyPassphrase(this.#privateKeyPassphrase);
-                return readPrivateKey(this.privateKey, passphrase);
-            })().then(
-                (key) => {
-                    this.#cachedPrivateKey = key;
-                    return key;
-                },
-                (err) => {
-                    this.#privateKeyPromise = undefined; // not cached: allow a retry
-                    throw err;
-                }
-            );
-        }
-        return await this.#privateKeyPromise;
+        return await this.#slot.readPrivateKey();
     }
-    /** In-flight first read of the on-disk key, so concurrent callers share one passphrase resolution. */
-    #privateKeyPromise?: Promise<PrivateKey>;
 
     /**
      * True when this manager's key is opaque — configured through
@@ -1210,7 +1136,7 @@ export class CertificateManager extends EventEmitter {
      * and {@link getKeyOperations} is the only way to use the key.
      */
     public isPrivateKeyOpaque(): boolean {
-        return !!this.#keyOperations;
+        return this.#slot.isPrivateKeyOpaque();
     }
 
     /**
@@ -1227,34 +1153,7 @@ export class CertificateManager extends EventEmitter {
      * fresh underlying `LocalKeyOperations`.
      */
     public getKeyOperations(): IKeyOperations {
-        if (this.#keyOperations) {
-            if (isEcKeyOperations(this.#keyOperations)) {
-                throw new Error(
-                    "CertificateManager.getKeyOperations: the key of this store is on an elliptic curve," +
-                        " and these are the operations of an RSA key: call getEcKeyOperations()"
-                );
-            }
-            return this.#keyOperations;
-        }
-        if (!this.#lazyLocalKeyOperations) {
-            let cached: { key: PrivateKey; ops: LocalKeyOperations } | undefined;
-            const resolve = async (): Promise<LocalKeyOperations> => {
-                const key = await this.getPrivateKey();
-                // keyed by identity: the disk path always returns the cached envelope,
-                // while a provider that rotates the key yields a fresh wrap
-                if (!cached || cached.key !== key) {
-                    cached = { key, ops: keyOperationsFromPrivateKey(key) };
-                }
-                return cached.ops;
-            };
-            this.#lazyLocalKeyOperations = {
-                sign: async (data, params) => (await resolve()).sign(data, params),
-                decryptBlock: async (block, params) => (await resolve()).decryptBlock(block, params),
-                getKeyMetadata: async () => (await resolve()).getKeyMetadata(),
-                getPublicKey: async () => (await resolve()).getPublicKey()
-            };
-        }
-        return this.#lazyLocalKeyOperations;
+        return this.#slot.getKeyOperations();
     }
 
     /**
@@ -1269,72 +1168,7 @@ export class CertificateManager extends EventEmitter {
      * fail with a clear error when that key is not on an elliptic curve.
      */
     public getEcKeyOperations(): IEcKeyOperations {
-        if (this.#keyOperations) {
-            if (!isEcKeyOperations(this.#keyOperations)) {
-                throw new Error(
-                    "CertificateManager.getEcKeyOperations: the key of this store is an RSA key," +
-                        " and these are the operations of an elliptic curve key: call getKeyOperations()"
-                );
-            }
-            return this.#keyOperations;
-        }
-        if (!this.#lazyLocalEcKeyOperations) {
-            let cached: { key: PrivateKey; ops: LocalEcKeyOperations } | undefined;
-            const resolve = async (): Promise<LocalEcKeyOperations> => {
-                const key = await this.getPrivateKey();
-                // keyed by identity, as in getKeyOperations: a provider that
-                // rotates the key yields a fresh wrap
-                if (!cached || cached.key !== key) {
-                    cached = { key, ops: ecKeyOperationsFromPrivateKey(key) };
-                }
-                return cached.ops;
-            };
-            this.#lazyLocalEcKeyOperations = {
-                sign: async (data, params) => (await resolve()).sign(data, params),
-                getKeyMetadata: async () => (await resolve()).getKeyMetadata(),
-                getPublicKey: async () => (await resolve()).getPublicKey()
-            };
-        }
-        return this.#lazyLocalEcKeyOperations;
-    }
-
-    /**
-     * Fail closed at `initialize()` time, not on the first certificate
-     * operation, if the key cannot actually be used: wrong/missing
-     * passphrase on an encrypted key, a broken `privateKeyProvider`, or an
-     * unreachable `keyOperations` provider (probed via `getKeyMetadata`).
-     */
-    async #probePrivateKey(): Promise<void> {
-        if (this.#keyOperations) {
-            await this.#keyOperations.getKeyMetadata();
-            return;
-        }
-        this.#warnWhenKeyIsNotTheOneAskedFor(await this.getPrivateKey());
-    }
-
-    /**
-     * `keyAlgorithm` only says which key to generate: a private key that is
-     * already there is kept. When that key is of another type, or on another
-     * curve, the caller gets certificates it did not ask for - say so once,
-     * at `initialize()`.
-     */
-    #warnWhenKeyIsNotTheOneAskedFor(privateKey: PrivateKey): void {
-        // not for the default, and not for the earlier 'keySize': a store made
-        // long ago with another size must not start to write a line at each start
-        if (!this.#keyAlgorithmWasGiven) {
-            return;
-        }
-        const asked = this.keyAlgorithm;
-        const actual = describePrivateKey(privateKey);
-        const same =
-            (asked.type === "rsa" && actual.type === "rsa" && asked.modulusLength === actual.modulusLength) ||
-            (asked.type === "ec" && actual.type === "ec" && asked.namedCurve === actual.namedCurve);
-        if (same) {
-            return;
-        }
-        warningLog(
-            `CertificateManager: the private key of ${this.rootDir} is ${keyInWords(actual)}, and 'keyAlgorithm' asks for ${keyInWords(asked)}: a private key that exists is kept as it is`
-        );
+        return this.#slot.getEcKeyOperations();
     }
 
     /**
@@ -1346,38 +1180,7 @@ export class CertificateManager extends EventEmitter {
      * what the provider declares.
      */
     public async getPrivateKeyDescription(): Promise<PrivateKeyDescription> {
-        if (this.#keyOperations) {
-            const metadata = await this.#keyOperations.getKeyMetadata();
-            return metadata.keyType === "EC"
-                ? { type: "ec", namedCurve: metadata.namedCurve }
-                : { type: "rsa", modulusLength: metadata.modulusLength * 8 };
-        }
-        return describePrivateKey(await this.getPrivateKey());
-    }
-
-    /**
-     * The key to hand to a certificate-issuance primitive: the raw
-     * {@link PrivateKey} for a local RSA key, or a {@link CaSigner} -
-     * adapted from `keyOperations` when the key is opaque, RSA or elliptic
-     * curve (which requires the provider to implement `getPublicKey`; the
-     * adapter says so if not), or built over the key itself when it is an
-     * elliptic curve key.
-     *
-     * An elliptic curve key goes through a signer because the issuance
-     * primitives turn a raw key into a WebCrypto key, and WebCrypto does
-     * not know the brainpool curves. The signer signs with the key where
-     * it is, for every curve.
-     */
-    async #resolveSigningKey(): Promise<PrivateKey | CaSigner> {
-        if (this.#keyOperations) {
-            // asks the provider what its key is, and builds the signer of that key type
-            return await caSignerFromAnyKeyOperations(this.#keyOperations);
-        }
-        const privateKey = await this.getPrivateKey();
-        if (getPrivateKeyType(privateKey) === "ec") {
-            return caSignerFromPrivateKey(privateKey);
-        }
-        return privateKey;
+        return await this.#slot.getPrivateKeyDescription();
     }
 
     /**
@@ -1401,39 +1204,7 @@ export class CertificateManager extends EventEmitter {
      * disk file for this method to rewrite).
      */
     public async reencryptPrivateKey(oldPassphrase?: PrivateKeyPassphrase, newPassphrase?: PrivateKeyPassphrase): Promise<void> {
-        if (this.#keyOperations) {
-            throw new PrivateKeyUnavailableError(
-                "reencryptPrivateKey: not supported when keyOperations is configured — there is no key material to rewrite"
-            );
-        }
-        if (this.#privateKeyProvider) {
-            throw new Error("reencryptPrivateKey: not supported when a privateKeyProvider is configured");
-        }
-        const oldPass = await resolvePrivateKeyPassphrase(oldPassphrase);
-        const newPass = await resolvePrivateKeyPassphrase(newPassphrase);
-        await this.withLock2(async () => {
-            const privateKey = readPrivateKey(this.privateKey, oldPass);
-            await this.#rewritePrivateKeyFile(privateKey, newPass);
-        });
-        this.#cachedPrivateKey = undefined;
-        this.#privateKeyPromise = undefined;
-    }
-
-    /**
-     * Atomically replace the on-disk private key with `privateKey`, written
-     * as PKCS#8 (encrypted with `passphrase` if given). Temp file next to the
-     * target, `0600`, renamed into place; the temp file is unlinked on any
-     * failure so no partial or cleartext copy can be left behind.
-     * Caller must hold the lock.
-     */
-    async #rewritePrivateKeyFile(privateKey: PrivateKey, passphrase: string | undefined): Promise<void> {
-        const tmpFilename = `${this.privateKey}.${process.pid}-${Date.now()}.tmp`;
-        try {
-            await writePrivateKeyFile(tmpFilename, privateKey, { passphrase });
-            await fs.promises.rename(tmpFilename, this.privateKey);
-        } finally {
-            await fs.promises.rm(tmpFilename, { force: true });
-        }
+        await this.#slot.reencryptPrivateKey(oldPassphrase, newPassphrase);
     }
 
     /** Path to the OpenSSL random seed file. */
@@ -1889,21 +1660,10 @@ export class CertificateManager extends EventEmitter {
         mkdirRecursiveSync(path.join(pkiDir, "issuers/certs")); // contains Trusted CA certificates
         mkdirRecursiveSync(path.join(pkiDir, "issuers/crl")); // contains CRL of revoked CA certificates
 
-        // when a privateKeyProvider or keyOperations is configured it overrides disk
-        // entirely, so there is no on-disk key to generate, encrypt, or check for existence
-        const ownsDiskKey = !this.#privateKeyProvider && !this.#keyOperations;
-        const needsKeyGeneration = ownsDiskKey && !fs.existsSync(this.privateKey);
-        // Secure by default: a passphrase configured on an install whose key
-        // is still plaintext means "protect this key", not "ignore me". Node's
-        // createPrivateKey would silently accept the plaintext key with any
-        // passphrase, so detect it here and encrypt in place.
-        const needsKeyEncryption =
-            ownsDiskKey &&
-            !needsKeyGeneration &&
-            this.#privateKeyPassphrase !== undefined &&
-            !isEncryptedPrivateKeyFile(this.privateKey);
+        // the slot says if its key must be generated, or encrypted in place
+        const needsKeyPreparation = this.#slot.needsKeyPreparation();
 
-        if (!fs.existsSync(this.configFile) || needsKeyGeneration || needsKeyEncryption) {
+        if (!fs.existsSync(this.configFile) || needsKeyPreparation) {
             return await this.withLock2(async () => {
                 if (this.state === CertificateManagerState.Disposing || this.state === CertificateManagerState.Disposed) {
                     return;
@@ -1920,35 +1680,14 @@ export class CertificateManager extends EventEmitter {
                 //
                 // cf: https://github.com/node-opcua/node-opcua/issues/554
 
-                if (ownsDiskKey && !fs.existsSync(this.privateKey)) {
-                    debugLog("generating private key ...");
-                    //   setEnv("RANDFILE", this.randomFile);
-                    const passphrase = await resolvePrivateKeyPassphrase(this.#privateKeyPassphrase);
-                    await generatePrivateKeyFile(this.privateKey, this.keyGenerationAlgorithm, { passphrase });
-                    // seed the cache from the passphrase we already resolved,
-                    // so a passphrase function is not called a second time below
-                    this.#cachedPrivateKey = readPrivateKey(this.privateKey, passphrase);
-                } else if (ownsDiskKey && this.#privateKeyPassphrase !== undefined && !isEncryptedPrivateKeyFile(this.privateKey)) {
-                    // (re-checked under the lock: another instance may have done it first)
-                    warningLog("initialize: private key is plaintext but a passphrase is configured; encrypting it in place");
-                    const passphrase = await resolvePrivateKeyPassphrase(this.#privateKeyPassphrase);
-                    const plaintextKey = readPrivateKey(this.privateKey);
-                    await this.#rewritePrivateKeyFile(plaintextKey, passphrase);
-                    this.#cachedPrivateKey = plaintextKey;
-                }
-                if (ownsDiskKey) {
-                    // repair permissions on installs created before this hardening,
-                    // and confirm them on a freshly generated key
-                    restrictPrivateFilePermissions(this.privateKey, 0o600);
-                }
-                await this.#probePrivateKey();
+                // (re-checked under the lock: another instance may have done it first)
+                await this.#slot.prepareKeyUnderLock();
+                await this.#slot.probePrivateKey();
                 await this.#readCertificates();
             });
         } else {
-            if (ownsDiskKey) {
-                restrictPrivateFilePermissions(this.privateKey, 0o600);
-            }
-            await this.#probePrivateKey();
+            this.#slot.restrictKeyFilePermissions();
+            await this.#slot.probePrivateKey();
             await this.#readCertificates();
         }
     }
@@ -1984,8 +1723,7 @@ export class CertificateManager extends EventEmitter {
             await this.#closeWatchers();
         } finally {
             this.state = CertificateManagerState.Disposed;
-            this.#cachedPrivateKey = undefined;
-            this.#privateKeyPromise = undefined;
+            this.#slot.forgetPrivateKey();
             CertificateManager.#activeInstances.delete(this);
             CertificateManager.#uninstallExitCleanupIfIdle();
         }
@@ -2033,27 +1771,7 @@ export class CertificateManager extends EventEmitter {
      *   validity, etc.)
      */
     public async createSelfSignedCertificate(params: CreateSelfSignCertificateParam1): Promise<void> {
-        if (typeof params.applicationUri !== "string") {
-            throw new Error("createSelfSignedCertificate: expecting applicationUri to be a string");
-        }
-        if (!this.#privateKeyProvider && !this.#keyOperations && !fs.existsSync(this.privateKey)) {
-            throw new Error(`Cannot find private key ${this.privateKey}`);
-        }
-        let certificateFilename = path.join(this.rootDir, "own/certs/self_signed_certificate.pem");
-        certificateFilename = params.outputFile || certificateFilename;
-
-        // a copy, not an in-place mutation: the caller's object must never
-        // end up holding the resolved private key material
-        const _params: CreateSelfSignCertificateWithConfigParam = {
-            ...(params as unknown as CreateSelfSignCertificateWithConfigParam),
-            rootDir: this.rootDir,
-            configFile: this.configFile,
-            privateKey: await this.#resolveSigningKey(),
-            subject: params.subject || "CN=FIXME"
-        };
-        await this.withLock2(async () => {
-            await createSelfSignedCertificate(certificateFilename, _params);
-        });
+        await this.#slot.createSelfSignedCertificate(params);
     }
 
     /**
@@ -2067,29 +1785,7 @@ export class CertificateManager extends EventEmitter {
      * @returns the filesystem path to the generated CSR file
      */
     public async createCertificateRequest(params: CreateSelfSignCertificateParam): Promise<Filename> {
-        if (!params) {
-            throw new Error("params is required");
-        }
-        if (Object.prototype.hasOwnProperty.call(params, "rootDir")) {
-            throw new Error("rootDir should not be specified ");
-        }
-        // a copy, not an in-place mutation: the caller's object must never
-        // end up holding the resolved private key material
-        const _params: CreateSelfSignCertificateWithConfigParam = {
-            ...(params as CreateSelfSignCertificateWithConfigParam),
-            rootDir: path.resolve(this.rootDir),
-            configFile: path.resolve(this.configFile),
-            privateKey: await this.#resolveSigningKey()
-        };
-
-        return await this.withLock2<string>(async () => {
-            // compose a file name for the request
-            const now = new Date();
-            const today = `${now.toISOString().slice(0, 10)}_${now.getTime()}`;
-            const certificateSigningRequestFilename = path.join(this.rootDir, "own/certs", `certificate_${today}.csr`);
-            await createCertificateSigningRequestAsync(certificateSigningRequestFilename, _params);
-            return certificateSigningRequestFilename;
-        });
+        return await this.#slot.createCertificateRequest(params);
     }
 
     /**
