@@ -19,6 +19,14 @@ const checked = [
     {
         built: "packages/node-opcua-pki/dist/lib/pki/certificate_manager.d.ts",
         reference: "test/fixtures/api/certificate_manager.d.ts.txt"
+    },
+    {
+        built: "packages/node-opcua-pki/dist/lib/pki/certificate_slot_types.d.ts",
+        reference: "test/fixtures/api/certificate_slot_types.d.ts.txt"
+    },
+    {
+        built: "packages/node-opcua-pki/dist/lib/pki/certificate_types.d.ts",
+        reference: "test/fixtures/api/certificate_types.d.ts.txt"
     }
 ];
 

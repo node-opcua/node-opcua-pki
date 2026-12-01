@@ -52,7 +52,21 @@ import { ensurePrivateDirectory, makePath, mkdirRecursiveSync } from "../toolbox
 import { debugLog, warningLog } from "../toolbox/debug.js";
 import type { PrivateKeyAlgorithm, PrivateKeyDescription } from "../toolbox/key_algorithm.js";
 
-import { CertificateSlot } from "./certificate_slot.js";
+import { CertificateSlotImpl } from "./certificate_slot.js";
+import type {
+    CertificateSlot,
+    CertificateSlotOf,
+    CertificateSlotOptions,
+    CertificateSlotOptionsOf
+} from "./certificate_slot_types.js";
+import {
+    type ApplicationCertificateType,
+    applicationCertificateTypes,
+    isApplicationCertificateType,
+    keyAlgorithmOfCertificateType,
+    listApplicationCertificateTypes
+} from "./certificate_types.js";
+import { isSelfSignedInfo } from "./self_signed.js";
 import _simple_config_template from "./templates/simple_config_template.cnf.js";
 
 /**
@@ -365,6 +379,23 @@ export interface CertificateManagerOptions {
      *   opaque configuration does not have.
      */
     keyOperations?: AnyKeyOperations;
+    /**
+     * More slots of this store, one for each certificate type: a second
+     * private key, and the certificate that goes with it, next to the key
+     * that the store always had. An OPC UA application that has an RSA
+     * certificate and a certificate on an elliptic curve uses one.
+     *
+     * Each slot has its key and its certificates in a folder of its own
+     * under `own/`. The trust list of the store is for all its slots.
+     * The options above are for the key that the store always had.
+     *
+     * @experimental
+     * @example
+     * ```ts
+     * new CertificateManager({ location, slots: [{ certificateType: "EccNistP256" }] });
+     * ```
+     */
+    slots?: CertificateSlotOptions[];
 }
 
 /**
@@ -551,17 +582,7 @@ function findMatchingIssuerKey(entries: Entry[], wantedIssuerKey: string): Entry
 }
 
 function isSelfSigned2(info: CertificateInternals): boolean {
-    const extensions = info.tbsCertificate.extensions;
-    const authorityKey = extensions?.authorityKeyIdentifier?.keyIdentifier;
-    if (authorityKey) {
-        return extensions?.subjectKeyIdentifier === authorityKey;
-    }
-    // No authority keyIdentifier to match on: the extension is absent, or
-    // present but empty (some SDKs emit `SEQUENCE {}` on their self-signed
-    // certificates). Fall back to RFC 5280 self-issued: subject and issuer are
-    // the same name. Callers still verify the signature.
-    const { subject, issuer } = info.tbsCertificate;
-    return JSON.stringify(subject) === JSON.stringify(issuer);
+    return isSelfSignedInfo(info);
 }
 
 function isSelfSigned3(certificate: Buffer): boolean {
@@ -1012,7 +1033,11 @@ export class CertificateManager extends EventEmitter {
      * The private key of this store and what is made with it. Every key
      * member of this class asks it: the key code is in one place.
      */
-    readonly #slot: CertificateSlot;
+    readonly #slot: CertificateSlotImpl;
+    /** the slots that the options or {@link ensureSlot} added, by certificate type */
+    readonly #additionalSlots = new Map<ApplicationCertificateType, CertificateSlotImpl>();
+    /** the slots that {@link ensureSlot} is making now: every caller of one certificate type waits on the same work */
+    readonly #slotsBeingMade = new Map<ApplicationCertificateType, Promise<CertificateSlotImpl>>();
 
     readonly #thumbs: Thumbs = {
         rejected: new Map(),
@@ -1035,7 +1060,7 @@ export class CertificateManager extends EventEmitter {
      */
     constructor(options: CertificateManagerOptions) {
         super();
-        this.keyAlgorithm = CertificateSlot.keyAlgorithmFromOptions(options);
+        this.keyAlgorithm = CertificateSlotImpl.keyAlgorithmFromOptions(options);
         if (!options.location) {
             throw new Error("CertificateManager: missing 'location' option");
         }
@@ -1053,7 +1078,7 @@ export class CertificateManager extends EventEmitter {
         this.#disableFileWatchers = options.disableFileWatchers ?? process.env.OPCUA_PKI_DISABLE_FILE_WATCHERS === "true";
         // the slot asks the store each time: a subclass that gives another path or another lock is followed
         const store = this;
-        this.#slot = new CertificateSlot(
+        this.#slot = new CertificateSlotImpl(
             {
                 get rootDir() {
                     return store.rootDir;
@@ -1063,6 +1088,14 @@ export class CertificateManager extends EventEmitter {
                 },
                 get privateKey() {
                     return store.privateKey;
+                },
+                get ownCertFolder() {
+                    // as before: a fixed path under the root folder, and not the getter of the store
+                    return path.join(store.rootDir, "own/certs");
+                },
+                get defaultCertificateFile() {
+                    // the name that the store always gave to its self-signed certificate
+                    return path.join(store.rootDir, "own/certs/self_signed_certificate.pem");
                 },
                 getPrivateKey() {
                     return store.getPrivateKey();
@@ -1079,6 +1112,10 @@ export class CertificateManager extends EventEmitter {
                 keyOperations: options.keyOperations
             }
         );
+        for (const slotOptions of options.slots ?? []) {
+            const slot = this.#makeSlot(slotOptions);
+            this.#additionalSlots.set(slot.certificateType, slot);
+        }
 
         mkdirRecursiveSync(options.location);
 
@@ -1153,7 +1190,7 @@ export class CertificateManager extends EventEmitter {
      * fresh underlying `LocalKeyOperations`.
      */
     public getKeyOperations(): IKeyOperations {
-        return this.#slot.getKeyOperations();
+        return this.#slot.getRsaKeyOperations();
     }
 
     /**
@@ -1683,11 +1720,13 @@ export class CertificateManager extends EventEmitter {
                 // (re-checked under the lock: another instance may have done it first)
                 await this.#slot.prepareKeyUnderLock();
                 await this.#slot.probePrivateKey();
+                await this.#initializeAdditionalSlots(true);
                 await this.#readCertificates();
             });
         } else {
             this.#slot.restrictKeyFilePermissions();
             await this.#slot.probePrivateKey();
+            await this.#initializeAdditionalSlots(false);
             await this.#readCertificates();
         }
     }
@@ -1724,6 +1763,9 @@ export class CertificateManager extends EventEmitter {
         } finally {
             this.state = CertificateManagerState.Disposed;
             this.#slot.forgetPrivateKey();
+            for (const slot of this.#additionalSlots.values()) {
+                slot.forgetPrivateKey();
+            }
             CertificateManager.#activeInstances.delete(this);
             CertificateManager.#uninstallExitCleanupIfIdle();
         }
@@ -1786,6 +1828,201 @@ export class CertificateManager extends EventEmitter {
      */
     public async createCertificateRequest(params: CreateSelfSignCertificateParam): Promise<Filename> {
         return await this.#slot.createCertificateRequest(params);
+    }
+
+    /**
+     * The slots of this store that have a certificate type, the slot of
+     * the key that the store always had first. That slot has its certificate
+     * type when {@link initialize} has read its key; a key that fits no
+     * certificate type of OPC UA gives no slot here.
+     *
+     * @experimental
+     */
+    public get slots(): CertificateSlot[] {
+        const slots = this.#slot.certificateTypeOrUndefined
+            ? [this.#slot, ...this.#additionalSlots.values()]
+            : [...this.#additionalSlots.values()];
+        return slots.map((slot) => slot.toPublicSlot());
+    }
+
+    /**
+     * The slot of a certificate type, or undefined when this store has
+     * none. The result is typed by the certificate type: for
+     * `"EccNistP256"` its key operations are those of a key on a curve,
+     * with no test.
+     *
+     * @experimental
+     */
+    public getSlot<T extends ApplicationCertificateType>(certificateType: T): CertificateSlotOf<T> | undefined {
+        return this.#slotOf(certificateType)?.toPublicSlot() as CertificateSlotOf<T> | undefined;
+    }
+
+    #slotOf(certificateType: ApplicationCertificateType): CertificateSlotImpl | undefined {
+        return (
+            this.#additionalSlots.get(certificateType) ??
+            (this.#slot.certificateTypeOrUndefined === certificateType ? this.#slot : undefined)
+        );
+    }
+
+    /**
+     * The slot of a certificate type; it is added to this store when it is
+     * not there. On a store that is initialized, the folder of the slot and
+     * its private key are made before the slot is given; on a store that is
+     * not started yet, {@link initialize} makes them. Two calls for one
+     * certificate type at the same time give the same slot.
+     *
+     * `options` are for a slot that is added. For a slot that is there, a
+     * key size or a `keyOperations` that disagrees with it is refused; a
+     * passphrase cannot be compared and is not looked at.
+     *
+     * @experimental
+     */
+    public async ensureSlot<T extends ApplicationCertificateType>(
+        certificateType: T,
+        options?: CertificateSlotOptionsOf<T>
+    ): Promise<CertificateSlotOf<T>> {
+        if (this.state === CertificateManagerState.Disposing || this.state === CertificateManagerState.Disposed) {
+            throw new Error(
+                `CertificateManager.ensureSlot: the store of ${this.rootDir} is disposed: make a new CertificateManager to add the slot ${certificateType}`
+            );
+        }
+        if (this.#initializingPromise) {
+            // initialize() prepares the slots that are registered: wait for its end, whatever it is
+            await this.#initializingPromise.catch(() => undefined);
+        }
+        const slotOptions = { ...options, certificateType } as CertificateSlotOptions;
+        const beingMade = this.#slotsBeingMade.get(certificateType);
+        const existing = beingMade ? await beingMade : this.#slotOf(certificateType);
+        if (existing) {
+            await this.#refuseOptionsThatDisagree(existing, slotOptions);
+            return existing.toPublicSlot() as CertificateSlotOf<T>;
+        }
+        const slot = this.#makeSlot(slotOptions);
+        if (this.state !== CertificateManagerState.Initialized) {
+            // not started: initialize() makes its folder and its key
+            this.#additionalSlots.set(certificateType, slot);
+            return slot.toPublicSlot() as CertificateSlotOf<T>;
+        }
+        // the slot is in the store only when its key is there: nobody gets a slot that is half made
+        const making = (async () => {
+            await this.#initializeSlot(slot, false);
+            this.#additionalSlots.set(certificateType, slot);
+            return slot;
+        })();
+        this.#slotsBeingMade.set(certificateType, making);
+        try {
+            return (await making).toPublicSlot() as CertificateSlotOf<T>;
+        } finally {
+            this.#slotsBeingMade.delete(certificateType);
+        }
+    }
+
+    /** Refuses the options of {@link ensureSlot} that say another thing than the slot that is there. */
+    async #refuseOptionsThatDisagree(slot: CertificateSlotImpl, options: CertificateSlotOptions): Promise<void> {
+        const name = slot.isDefault ? `${options.certificateType} (the key that the store always had)` : options.certificateType;
+        if (options.keyOperations !== undefined && !slot.isPrivateKeyOpaque()) {
+            throw new Error(
+                `CertificateManager.ensureSlot: the slot ${name} has its key in a file, and 'keyOperations' asks for a key in an HSM: give 'keyOperations' when the slot is made, in the option 'slots'`
+            );
+        }
+        if (options.modulusLength !== undefined && slot.isReady) {
+            const key = await slot.getPrivateKeyDescription();
+            if (key.type === "rsa" && key.modulusLength !== options.modulusLength) {
+                throw new Error(
+                    `CertificateManager.ensureSlot: the slot ${name} has an RSA key of ${key.modulusLength} bits, and 'modulusLength' asks for ${options.modulusLength}: a key that exists is kept as it is`
+                );
+            }
+        }
+    }
+
+    /** Makes the object of one more slot. It is not in the store yet. */
+    #makeSlot(slotOptions: CertificateSlotOptions): CertificateSlotImpl {
+        // a value from JavaScript or from a file is not checked by the compiler
+        const certificateType: unknown = slotOptions?.certificateType;
+        if (!isApplicationCertificateType(certificateType)) {
+            throw new Error(
+                `CertificateManager: '${String(certificateType)}' is not a certificate type: use one of ${listApplicationCertificateTypes().join(", ")}`
+            );
+        }
+        if (this.#additionalSlots.has(certificateType)) {
+            throw new Error(
+                `CertificateManager: the certificate type ${certificateType} is given two times: a store has one slot for each certificate type`
+            );
+        }
+        const folder = applicationCertificateTypes[certificateType].folder;
+        const store = this;
+        const slot: CertificateSlotImpl = new CertificateSlotImpl(
+            {
+                get rootDir() {
+                    return store.rootDir;
+                },
+                get configFile() {
+                    return store.configFile;
+                },
+                get privateKey() {
+                    return path.join(store.rootDir, "own", folder, "private/private_key.pem");
+                },
+                get ownCertFolder() {
+                    return path.join(store.rootDir, "own", folder, "certs");
+                },
+                get defaultCertificateFile() {
+                    return path.join(store.rootDir, "own", folder, "certs/certificate.pem");
+                },
+                getPrivateKey() {
+                    return slot.readPrivateKey();
+                },
+                withLock<T>(action: () => Promise<T>): Promise<T> {
+                    return store.withLock2(action);
+                }
+            },
+            {
+                certificateType,
+                keyAlgorithm: keyAlgorithmOfCertificateType(certificateType, slotOptions.modulusLength),
+                keyAlgorithmWasGiven: true,
+                privateKeyPassphrase: slotOptions.privateKeyPassphrase,
+                privateKeyProvider: slotOptions.privateKeyProvider,
+                keyOperations: slotOptions.keyOperations
+            }
+        );
+        return slot;
+    }
+
+    /**
+     * Prepares the slots that were added. It runs when the key that the
+     * store always had is known: a slot of the certificate type of that key
+     * would be a second key for one type.
+     */
+    async #initializeAdditionalSlots(underLock: boolean): Promise<void> {
+        const typeOfDefaultKey = this.#slot.certificateTypeOrUndefined;
+        if (typeOfDefaultKey && this.#additionalSlots.has(typeOfDefaultKey)) {
+            throw new Error(
+                `CertificateManager: the private key of ${this.rootDir} is already a key of the certificate type ${typeOfDefaultKey}: ` +
+                    `remove ${typeOfDefaultKey} from 'slots', a store has one slot for each certificate type`
+            );
+        }
+        for (const slot of this.#additionalSlots.values()) {
+            if (!slot.isReady) {
+                await this.#initializeSlot(slot, underLock);
+            }
+        }
+    }
+
+    /** Makes the folders of a slot and its key when they are not there, then checks that its key is of its certificate type. */
+    async #initializeSlot(slot: CertificateSlotImpl, underLock: boolean): Promise<void> {
+        const privateFolder = path.dirname(slot.privateKey);
+        mkdirRecursiveSync(path.dirname(privateFolder));
+        mkdirRecursiveSync(slot.ownCertFolder);
+        ensurePrivateDirectory(privateFolder);
+        if (slot.needsKeyPreparation()) {
+            if (underLock) {
+                await slot.prepareKeyUnderLock();
+            } else {
+                await this.withLock2(async () => await slot.prepareKeyUnderLock());
+            }
+        } else {
+            slot.restrictKeyFilePermissions();
+        }
+        await slot.probePrivateKey();
     }
 
     /**

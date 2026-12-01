@@ -1,0 +1,35 @@
+export type CertificateSlotStatus = "empty" | "selfSigned" | "issued" | "expired" | "notYetValid";
+export interface CertificateSlotOf<T extends ApplicationCertificateType> {
+    readonly certificateType: T;
+    readonly keyType: KeyTypeOf<T>;
+    readonly isDefault: boolean;
+    readonly privateKey: string;
+    readonly ownCertFolder: string;
+    certificateFile: string;
+    getPrivateKey(): Promise<PrivateKey>;
+    isPrivateKeyOpaque(): boolean;
+    getKeyOperations(): KeyOperationsOf<T>;
+    getPrivateKeyDescription(): Promise<PrivateKeyDescription>;
+    createSelfSignedCertificate(params: CreateSelfSignCertificateParam1): Promise<void>;
+    createCertificateRequest(params: CreateSelfSignCertificateParam): Promise<Filename>;
+    getCertificateChain(): Promise<Certificate[]>;
+    getStatus(): Promise<CertificateSlotStatus>;
+    getExpirationDate(): Promise<Date | undefined>;
+}
+export type CertificateSlot = {
+    [T in ApplicationCertificateType]: CertificateSlotOf<T>;
+}[ApplicationCertificateType];
+export type CertificateSlotOptionsOf<T extends ApplicationCertificateType> = {
+    privateKeyPassphrase?: PrivateKeyPassphrase;
+    privateKeyProvider?: PrivateKeyProvider;
+    keyOperations?: KeyOperationsOf<T>;
+} & (T extends RsaApplicationCertificateType ? {
+    modulusLength?: ModulusLengthOf<T>;
+} : {
+    modulusLength?: never;
+});
+export type CertificateSlotOptions = {
+    [T in ApplicationCertificateType]: {
+        certificateType: T;
+    } & CertificateSlotOptionsOf<T>;
+}[ApplicationCertificateType];

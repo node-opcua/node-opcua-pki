@@ -32,6 +32,8 @@ npx node-opcua-pki createPKI
 
 📖 **Full CLI & API reference**: [packages/node-opcua-pki/readme.md](packages/node-opcua-pki/readme.md)
 
+🧩 **One certificate for each certificate type (RSA and ECC in one store, experimental)**: see "Programmatic Usage" in the [package readme](packages/node-opcua-pki/readme.md).
+
 🔐 **Keeping the CA key in an HSM or KMS**: [hsm-kms-signing.md](hsm-kms-signing.md). The CA
 can sign through a hardware module or cloud KMS, so no private key is ever written to disk.
 

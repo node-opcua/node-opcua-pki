@@ -215,8 +215,12 @@ cm.on("certificateAdded", ({ store, fingerprint }) => {
   │   └── crl/         CRLs for CAs in issuers/certs
   ├── own/
   │   ├── certs/       Application's own certificates
-  │   └── private/
-  │       └── private_key.pem
+  │   ├── private/
+  │   │   └── private_key.pem
+  │   └── ecc-nistP256/    One folder for each added slot (option `slots`, experimental)
+  │       ├── certs/       The certificates of that certificate type
+  │       └── private/
+  │           └── private_key.pem
   ├── rejected/        Rejected certificates
   └── trusted/
       ├── certs/       Explicitly trusted certificates (leaf AND CA)

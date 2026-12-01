@@ -1,8 +1,3 @@
-import { EventEmitter } from "node:events";
-import { type AnyCurvePrivateKeyAlgorithm, type AnyKeyOperations, type Certificate, type CertificateRevocationList, type DER, type IEcKeyOperations, type IKeyOperations, type PrivateKey } from "node-opcua-crypto";
-import type { SubjectOptions } from "../misc/subject.js";
-import type { CreateSelfSignCertificateParam, Filename, KeySize, PrivateKeyPassphrase, PrivateKeyProvider } from "../toolbox/common.js";
-import { type PrivateKeyAlgorithm, type PrivateKeyDescription } from "../toolbox/key_algorithm.js";
 export type CertificateStore = "trusted" | "rejected" | "issuersCerts";
 export type CrlStore = "crl" | "issuersCrl";
 export interface CertificateManagerEvents {
@@ -48,6 +43,7 @@ export interface CertificateManagerOptions {
     privateKeyPassphrase?: PrivateKeyPassphrase;
     privateKeyProvider?: PrivateKeyProvider;
     keyOperations?: AnyKeyOperations;
+    slots?: CertificateSlotOptions[];
 }
 export interface CreateSelfSignCertificateParam1 extends CreateSelfSignCertificateParam {
     outputFile?: Filename;
@@ -152,6 +148,9 @@ export declare class CertificateManager extends EventEmitter {
     protected withLock2<T>(action: () => Promise<T>): Promise<T>;
     createSelfSignedCertificate(params: CreateSelfSignCertificateParam1): Promise<void>;
     createCertificateRequest(params: CreateSelfSignCertificateParam): Promise<Filename>;
+    get slots(): CertificateSlot[];
+    getSlot<T extends ApplicationCertificateType>(certificateType: T): CertificateSlotOf<T> | undefined;
+    ensureSlot<T extends ApplicationCertificateType>(certificateType: T, options?: CertificateSlotOptionsOf<T>): Promise<CertificateSlotOf<T>>;
     addIssuer(certificate: DER, validate?: boolean, addInTrustList?: boolean): Promise<VerificationStatus>;
     addIssuers(certificates: Certificate[], validate?: boolean, addInTrustList?: boolean): Promise<VerificationStatus>;
     addRevocationList(crl: CertificateRevocationList, target?: "issuers" | "trusted"): Promise<VerificationStatus>;
