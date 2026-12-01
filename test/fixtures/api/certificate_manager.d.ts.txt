@@ -1,0 +1,169 @@
+import { EventEmitter } from "node:events";
+import { type AnyCurvePrivateKeyAlgorithm, type AnyKeyOperations, type Certificate, type CertificateRevocationList, type DER, type IEcKeyOperations, type IKeyOperations, type PrivateKey } from "node-opcua-crypto";
+import type { SubjectOptions } from "../misc/subject.js";
+import type { CreateSelfSignCertificateParam, Filename, KeySize, PrivateKeyPassphrase, PrivateKeyProvider } from "../toolbox/common.js";
+import { type PrivateKeyAlgorithm, type PrivateKeyDescription } from "../toolbox/key_algorithm.js";
+export type CertificateStore = "trusted" | "rejected" | "issuersCerts";
+export type CrlStore = "crl" | "issuersCrl";
+export interface CertificateManagerEvents {
+    certificateAdded: (event: {
+        store: CertificateStore;
+        certificate: Certificate;
+        fingerprint: string;
+        filename: string;
+    }) => void;
+    certificateRemoved: (event: {
+        store: CertificateStore;
+        fingerprint: string;
+        filename: string;
+    }) => void;
+    certificateChange: (event: {
+        store: CertificateStore;
+        certificate: Certificate;
+        fingerprint: string;
+        filename: string;
+    }) => void;
+    crlAdded: (event: {
+        store: CrlStore;
+        filename: string;
+    }) => void;
+    crlRemoved: (event: {
+        store: CrlStore;
+        filename: string;
+    }) => void;
+}
+export interface AddCertificateValidationOptions {
+    acceptExpiredCertificate?: boolean;
+    acceptRevokedCertificate?: boolean;
+    ignoreMissingRevocationList?: boolean;
+    maxChainLength?: number;
+}
+export type { PrivateKeyAlgorithm, PrivateKeyDescription, RsaPrivateKeyAlgorithm } from "../toolbox/key_algorithm.js";
+export interface CertificateManagerOptions {
+    keyAlgorithm?: PrivateKeyAlgorithm;
+    keySize?: KeySize;
+    location: string;
+    addCertificateValidationOptions?: AddCertificateValidationOptions;
+    disableFileWatchers?: boolean;
+    privateKeyPassphrase?: PrivateKeyPassphrase;
+    privateKeyProvider?: PrivateKeyProvider;
+    keyOperations?: AnyKeyOperations;
+}
+export interface CreateSelfSignCertificateParam1 extends CreateSelfSignCertificateParam {
+    outputFile?: Filename;
+    subject: SubjectOptions | string;
+    applicationUri: string;
+    dns: string[];
+    startDate: Date;
+    validity: number;
+}
+export interface VerifyCertificateOptions {
+    acceptOutdatedCertificate?: boolean;
+    acceptOutDatedIssuerCertificate?: boolean;
+    ignoreMissingRevocationList?: boolean;
+    acceptPendingCertificate?: boolean;
+    acceptCertificateWithValidIssuerChain?: boolean;
+}
+export declare enum VerificationStatus {
+    BadCertificateInvalid = "BadCertificateInvalid",
+    BadSecurityChecksFailed = "BadSecurityChecksFailed",
+    BadCertificatePolicyCheckFailed = "BadCertificatePolicyCheckFailed",
+    BadCertificateTimeInvalid = "BadCertificateTimeInvalid",
+    BadCertificateIssuerTimeInvalid = "BadCertificateIssuerTimeInvalid",
+    BadCertificateHostNameInvalid = "BadCertificateHostNameInvalid",
+    BadCertificateUriInvalid = "BadCertificateUriInvalid",
+    BadCertificateUseNotAllowed = "BadCertificateUseNotAllowed",
+    BadCertificateIssuerUseNotAllowed = "BadCertificateIssuerUseNotAllowed",
+    BadCertificateUntrusted = "BadCertificateUntrusted",
+    BadCertificateRevocationUnknown = "BadCertificateRevocationUnknown",
+    BadCertificateIssuerRevocationUnknown = "BadCertificateIssuerRevocationUnknown",
+    BadCertificateRevoked = "BadCertificateRevoked",
+    BadCertificateIssuerRevoked = "BadCertificateIssuerRevoked",
+    BadCertificateChainIncomplete = "BadCertificateChainIncomplete",
+    Good = "Good"
+}
+export declare function coerceCertificateChain(certificate: Certificate | Certificate[]): Certificate[];
+export declare function makeFingerprint(certificate: Certificate | Certificate[] | CertificateRevocationList): string;
+export declare function toFilenameLabel(commonName: string): string;
+export declare function safeStoreJoin(folder: string, filename: string): string;
+export declare function isIssuer(certificate: Certificate): boolean;
+export declare function isIntermediateIssuer(certificate: Certificate): boolean;
+export declare function isRootIssuer(certificate: Certificate): boolean;
+export declare function findIssuerCertificateInChain(certificate: Certificate | Certificate[], chain: Certificate[]): Certificate | null;
+export declare enum CertificateManagerState {
+    Uninitialized = 0,
+    Initializing = 1,
+    Initialized = 2,
+    Disposing = 3,
+    Disposed = 4
+}
+export declare enum ChainCompletionStatus {
+    AlreadyComplete = "AlreadyComplete",
+    ChainCompleted = "ChainCompleted",
+    IssuerNotFound = "IssuerNotFound",
+    EmptyChain = "EmptyChain",
+    MaxDepthReached = "MaxDepthReached"
+}
+export interface ChainCompletionResult {
+    chain: Certificate[];
+    status: ChainCompletionStatus;
+    message: string;
+}
+export declare class CertificateManager extends EventEmitter {
+    #private;
+    static disposeAll(): Promise<void>;
+    static checkAllDisposed(): void;
+    untrustUnknownCertificate: boolean;
+    state: CertificateManagerState;
+    folderPoolingInterval: number;
+    get folderPollingInterval(): number;
+    set folderPollingInterval(value: number);
+    readonly keyAlgorithm: PrivateKeyAlgorithm;
+    get keySize(): KeySize;
+    get keyGenerationAlgorithm(): KeySize | AnyCurvePrivateKeyAlgorithm;
+    constructor(options: CertificateManagerOptions);
+    get configFile(): string;
+    get rootDir(): string;
+    get privateKey(): string;
+    getPrivateKey(): Promise<PrivateKey>;
+    isPrivateKeyOpaque(): boolean;
+    getKeyOperations(): IKeyOperations;
+    getEcKeyOperations(): IEcKeyOperations;
+    getPrivateKeyDescription(): Promise<PrivateKeyDescription>;
+    reencryptPrivateKey(oldPassphrase?: PrivateKeyPassphrase, newPassphrase?: PrivateKeyPassphrase): Promise<void>;
+    get randomFile(): string;
+    rejectCertificate(certificateOrChain: Certificate | Certificate[]): Promise<void>;
+    trustCertificate(certificateOrChain: Certificate | Certificate[]): Promise<void>;
+    isTrustListEmpty(): boolean;
+    getTrustedCertificateCount(): number;
+    get rejectedFolder(): string;
+    get trustedFolder(): string;
+    get crlFolder(): string;
+    get issuersCertFolder(): string;
+    get issuersCrlFolder(): string;
+    get ownCertFolder(): string;
+    get ownPrivateFolder(): string;
+    isCertificateTrusted(certificateOrCertificateChain: Certificate | Certificate[]): Promise<"Good" | "BadCertificateUntrusted" | "BadCertificateInvalid">;
+    protected verifyCertificateAsync(certificate: Certificate | Certificate[], options: VerifyCertificateOptions): Promise<VerificationStatus>;
+    verifyCertificate(certificate: Certificate | Certificate[], options?: VerifyCertificateOptions): Promise<VerificationStatus>;
+    initialize(): Promise<void>;
+    dispose(): Promise<void>;
+    reloadCertificates(): Promise<void>;
+    protected withLock2<T>(action: () => Promise<T>): Promise<T>;
+    createSelfSignedCertificate(params: CreateSelfSignCertificateParam1): Promise<void>;
+    createCertificateRequest(params: CreateSelfSignCertificateParam): Promise<Filename>;
+    addIssuer(certificate: DER, validate?: boolean, addInTrustList?: boolean): Promise<VerificationStatus>;
+    addIssuers(certificates: Certificate[], validate?: boolean, addInTrustList?: boolean): Promise<VerificationStatus>;
+    addRevocationList(crl: CertificateRevocationList, target?: "issuers" | "trusted"): Promise<VerificationStatus>;
+    clearRevocationLists(target: "issuers" | "trusted" | "all"): Promise<void>;
+    hasIssuer(thumbprint: string): Promise<boolean>;
+    removeTrustedCertificate(thumbprint: string): Promise<Certificate | null>;
+    removeIssuer(thumbprint: string): Promise<Certificate | null>;
+    removeRevocationListsForIssuer(issuerCertificate: Certificate, target?: "issuers" | "trusted" | "all"): Promise<void>;
+    addTrustedCertificateFromChain(certificateChain: Certificate | Certificate[]): Promise<VerificationStatus>;
+    isIssuerInUseByTrustedCertificate(issuerCertificate: Certificate): Promise<boolean>;
+    findIssuerCertificate(certificate: Certificate | Certificate[]): Promise<Certificate | null>;
+    static readonly ChainCompletionStatus: typeof ChainCompletionStatus;
+    completeCertificateChain(chain: Certificate[], maxDepth?: number): Promise<ChainCompletionResult>;
+    isCertificateRevoked(certificate: Certificate | Certificate[], issuerCertificate?: Certificate | null): Promise<VerificationStatus>;
+}
