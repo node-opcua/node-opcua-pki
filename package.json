@@ -16,6 +16,8 @@
         "//check:package-profile": "esm-only profile: this package ships no 'require' condition, so a CJS consumer's require() resolving to ESM is expected (CommonJS consumers use dynamic import() or Node 22.12+ require(esm)). The esm-only profile ignores exactly that expected warning and node10's pre-'exports' resolution; NoResolution/FalseESM stay enforced for node16(from ESM)/bundler so a real regression on '.' or './core' is still caught.",
         "//check:api": "the public declaration of CertificateManager only gains lines: a member that is removed or changed breaks a user. Run after build. 'node scripts/check-api.mjs --update' writes the reference again, on purpose.",
         "check:api": "node scripts/check-api.mjs",
+        "//typecheck": "the compiler checks the sources and the tests. The tests run with tsx, which does not check types: the lines marked @ts-expect-error in a test are checked here.",
+        "typecheck": "tsc --noEmit -p tsconfig.json",
         "check:package": "cd packages/node-opcua-pki && npx -y publint && npx -y @arethetypeswrong/cli --pack . --profile esm-only",
         "__comment": "lerna version bumps version, generates CHANGELOG.md, commits, tags, and pushes. Publish is done by GitHub Actions.",
         "release": "npm run build && npm run test && npx lerna version",

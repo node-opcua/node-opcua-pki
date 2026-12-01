@@ -71,6 +71,9 @@ jobs:
       - name: Check that the public API only gains members
         run: npm run check:api
 
+      - name: Type check of the sources and of the tests
+        run: npm run typecheck
+
   # ── Alpine (OpenSSL 3.5.x) ──────────────────────────────────────
   # Alpine ships OpenSSL 3.5+ which enforces stricter X.509 extension
   # validation (e.g. authorityKeyIdentifier=keyid:always fails during

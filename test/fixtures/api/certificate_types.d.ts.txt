@@ -1,0 +1,48 @@
+export declare const applicationCertificateTypes: {
+    readonly RsaMin: {
+        readonly keyType: "rsa";
+        readonly folder: "rsa-min";
+        readonly modulusLengths: readonly [1024, 2048];
+        readonly defaultModulusLength: 2048;
+    };
+    readonly RsaSha256: {
+        readonly keyType: "rsa";
+        readonly folder: "rsa-sha256";
+        readonly modulusLengths: readonly [2048, 3072, 4096];
+        readonly defaultModulusLength: 2048;
+    };
+    readonly EccNistP256: {
+        readonly keyType: "ec";
+        readonly folder: "ecc-nistP256";
+        readonly namedCurve: "prime256v1";
+    };
+    readonly EccNistP384: {
+        readonly keyType: "ec";
+        readonly folder: "ecc-nistP384";
+        readonly namedCurve: "secp384r1";
+    };
+    readonly EccBrainpoolP256r1: {
+        readonly keyType: "ec";
+        readonly folder: "ecc-brainpoolP256r1";
+        readonly namedCurve: "brainpoolP256r1";
+    };
+    readonly EccBrainpoolP384r1: {
+        readonly keyType: "ec";
+        readonly folder: "ecc-brainpoolP384r1";
+        readonly namedCurve: "brainpoolP384r1";
+    };
+};
+export type ApplicationCertificateType = keyof typeof applicationCertificateTypes;
+export type KeyTypeOf<T extends ApplicationCertificateType> = (typeof applicationCertificateTypes)[T]["keyType"];
+export type RsaApplicationCertificateType = {
+    [T in ApplicationCertificateType]: KeyTypeOf<T> extends "rsa" ? T : never;
+}[ApplicationCertificateType];
+export type EccApplicationCertificateType = Exclude<ApplicationCertificateType, RsaApplicationCertificateType>;
+export type KeyOperationsOf<T extends ApplicationCertificateType> = KeyTypeOf<T> extends "ec" ? IEcKeyOperations : IKeyOperations;
+export type ModulusLengthOf<T extends RsaApplicationCertificateType> = (typeof applicationCertificateTypes)[T]["modulusLengths"][number];
+export declare function isApplicationCertificateType(value: unknown): value is ApplicationCertificateType;
+export declare function listApplicationCertificateTypes(): ApplicationCertificateType[];
+export declare function keyTypeOfCertificateType<T extends ApplicationCertificateType>(certificateType: T): KeyTypeOf<T>;
+export declare function keyAlgorithmOfCertificateType(certificateType: ApplicationCertificateType, modulusLength?: number): PrivateKeyAlgorithm;
+export declare function keyFitsCertificateType(certificateType: ApplicationCertificateType, key: PrivateKeyDescription): boolean;
+export declare function certificateTypeOfKey(key: PrivateKeyDescription): ApplicationCertificateType | undefined;

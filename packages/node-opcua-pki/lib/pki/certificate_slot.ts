@@ -13,9 +13,11 @@ import {
     type AnyCurvePrivateKeyAlgorithm,
     type AnyKeyOperations,
     type CaSigner,
+    type Certificate,
     caSignerFromAnyKeyOperations,
     caSignerFromPrivateKey,
     ecKeyOperationsFromPrivateKey,
+    exploreCertificate,
     generatePrivateKeyFile,
     getPrivateKeyType,
     type IEcKeyOperations,
@@ -26,6 +28,7 @@ import {
     type LocalKeyOperations,
     type PrivateKey,
     PrivateKeyUnavailableError,
+    readCertificateChainAsync,
     readPrivateKey,
     writePrivateKeyFile
 } from "node-opcua-crypto";
@@ -50,6 +53,14 @@ import {
 } from "../toolbox/key_algorithm.js";
 import { createCertificateSigningRequestAsync, createSelfSignedCertificate } from "../toolbox/without_openssl/index.js";
 import type { CreateSelfSignCertificateParam1 } from "./certificate_manager.js";
+import type { CertificateSlot, CertificateSlotStatus } from "./certificate_slot_types.js";
+import {
+    type ApplicationCertificateType,
+    applicationCertificateTypes,
+    certificateTypeOfKey,
+    keyFitsCertificateType
+} from "./certificate_types.js";
+import { isSelfSignedInfo } from "./self_signed.js";
 
 /**
  * What a {@link CertificateSlot} needs from the store that holds it. The
@@ -63,6 +74,10 @@ export interface CertificateSlotHost {
     readonly configFile: string;
     /** the path of the private key file of this slot */
     readonly privateKey: string;
+    /** the path of the folder of the certificates and of the signing requests of this slot */
+    readonly ownCertFolder: string;
+    /** the path of the certificate file of this slot, until an application gives another one */
+    readonly defaultCertificateFile: string;
     /**
      * The private key, as the store gives it. The slot asks the store, and
      * not itself, each time it needs the key: a subclass of the store that
@@ -78,13 +93,18 @@ export interface CertificateSlotHost {
  * generates when it has none.
  * @internal
  */
-export interface CertificateSlotOptions {
+export interface CertificateSlotSettings {
     keyAlgorithm: PrivateKeyAlgorithm;
     /** true when the caller gave `keyAlgorithm`: it can then be compared with the key that is there */
     keyAlgorithmWasGiven: boolean;
     privateKeyPassphrase?: PrivateKeyPassphrase;
     privateKeyProvider?: PrivateKeyProvider;
     keyOperations?: AnyKeyOperations;
+    /**
+     * The certificate type of the slot. The slot of the key that a store
+     * always had gives none: its type is read from its key at the start.
+     */
+    certificateType?: ApplicationCertificateType;
 }
 
 /**
@@ -97,7 +117,7 @@ export interface CertificateSlotOptions {
  * reason.
  * @internal
  */
-export class CertificateSlot {
+export class CertificateSlotImpl {
     /**
      * The private key this slot generates when it has none. It is what was
      * asked for, not what the key of the slot is: see
@@ -107,6 +127,12 @@ export class CertificateSlot {
     /** True when `keyAlgorithm` was given, and so can be compared with the key that is there. */
     readonly #keyAlgorithmWasGiven: boolean;
     readonly #host: CertificateSlotHost;
+    /** true for the slot of the key that a store always had */
+    public readonly isDefault: boolean;
+    #certificateFile?: string;
+    #publicSlot?: CertificateSlot;
+    #certificateType?: ApplicationCertificateType;
+    #ready = false;
     readonly #privateKeyPassphrase?: PrivateKeyPassphrase;
     readonly #privateKeyProvider?: PrivateKeyProvider;
     readonly #keyOperations?: AnyKeyOperations;
@@ -144,8 +170,10 @@ export class CertificateSlot {
             : { type: "rsa", modulusLength: options.keySize || 2048 };
     }
 
-    constructor(host: CertificateSlotHost, options: CertificateSlotOptions) {
+    constructor(host: CertificateSlotHost, options: CertificateSlotSettings) {
         this.#host = host;
+        this.isDefault = options.certificateType === undefined;
+        this.#certificateType = options.certificateType;
         this.keyAlgorithm = options.keyAlgorithm;
         this.#keyAlgorithmWasGiven = options.keyAlgorithmWasGiven;
         this.#privateKeyPassphrase = options.privateKeyPassphrase;
@@ -227,7 +255,110 @@ export class CertificateSlot {
         return !!this.#keyOperations;
     }
 
-    public getKeyOperations(): IKeyOperations {
+    /**
+     * The certificate type of this slot. For the slot of the key that a
+     * store always had it is read from the key, at the start of the store.
+     */
+    public get certificateType(): ApplicationCertificateType {
+        if (!this.#certificateType) {
+            throw new Error(
+                this.#ready
+                    ? `CertificateManager: the private key of ${this.#host.rootDir} fits no certificate type of OPC UA: its slot has no certificate type`
+                    : "CertificateManager: the certificate type of the default slot is read from its key: call initialize() first"
+            );
+        }
+        return this.#certificateType;
+    }
+
+    /** The certificate type, or undefined when it is not known or when the key fits none. */
+    public get certificateTypeOrUndefined(): ApplicationCertificateType | undefined {
+        return this.#certificateType;
+    }
+
+    /** The family of the key of this slot. */
+    public get keyType(): "rsa" | "ec" {
+        return applicationCertificateTypes[this.certificateType].keyType;
+    }
+
+    /** True when the start of the store has prepared and checked the key of this slot. */
+    public get isReady(): boolean {
+        return this.#ready;
+    }
+
+    /**
+     * The file of the certificate of this slot: where a self-signed
+     * certificate is written when no other file is asked for, and what
+     * {@link getCertificateChain} and {@link getStatus} read. An application
+     * that keeps its certificate in another file writes its path here.
+     */
+    public get certificateFile(): string {
+        return this.#certificateFile ?? this.#host.defaultCertificateFile;
+    }
+    public set certificateFile(filename: string) {
+        this.#certificateFile = filename;
+    }
+
+    /**
+     * The slot as a caller of the store gets it: the public members only.
+     * The members that prepare and forget the key stay with the store.
+     */
+    public toPublicSlot(): CertificateSlot {
+        if (!this.#publicSlot) {
+            const slot = this;
+            const publicSlot = {
+                get certificateType() {
+                    return slot.certificateType;
+                },
+                get keyType() {
+                    return slot.keyType;
+                },
+                get isDefault() {
+                    return slot.isDefault;
+                },
+                get privateKey() {
+                    return slot.privateKey;
+                },
+                get ownCertFolder() {
+                    return slot.ownCertFolder;
+                },
+                get certificateFile() {
+                    return slot.certificateFile;
+                },
+                set certificateFile(filename: string) {
+                    slot.certificateFile = filename;
+                },
+                getPrivateKey: () => slot.getPrivateKey(),
+                isPrivateKeyOpaque: () => slot.isPrivateKeyOpaque(),
+                getKeyOperations: () => slot.getKeyOperations(),
+                getPrivateKeyDescription: () => slot.getPrivateKeyDescription(),
+                createSelfSignedCertificate: (params: CreateSelfSignCertificateParam1) => slot.createSelfSignedCertificate(params),
+                createCertificateRequest: (params: CreateSelfSignCertificateParam) => slot.createCertificateRequest(params),
+                getCertificateChain: () => slot.getCertificateChain(),
+                getStatus: () => slot.getStatus(),
+                getExpirationDate: () => slot.getExpirationDate()
+            };
+            // the compiler cannot follow the certificate type of an object that is made at run time
+            this.#publicSlot = Object.freeze(publicSlot) as unknown as CertificateSlot;
+        }
+        return this.#publicSlot;
+    }
+
+    /** The folder of the certificates and of the signing requests of this slot. */
+    public get ownCertFolder(): string {
+        return this.#host.ownCertFolder;
+    }
+
+    /** The private key, as the store gives it. */
+    public async getPrivateKey(): Promise<PrivateKey> {
+        return await this.#host.getPrivateKey();
+    }
+
+    /** The operations of the key of this slot: of an RSA key or of a key on a curve, as its certificate type says. */
+    public getKeyOperations(): IKeyOperations | IEcKeyOperations {
+        return this.keyType === "ec" ? this.getEcKeyOperations() : this.getRsaKeyOperations();
+    }
+
+    public getRsaKeyOperations(): IKeyOperations {
         if (this.#keyOperations) {
             if (isEcKeyOperations(this.#keyOperations)) {
                 throw new Error(
@@ -295,11 +426,36 @@ export class CertificateSlot {
      * unreachable `keyOperations` provider (probed via `getKeyMetadata`).
      */
     public async probePrivateKey(): Promise<void> {
+        let description: PrivateKeyDescription;
         if (this.#keyOperations) {
-            await this.#keyOperations.getKeyMetadata();
-            return;
+            const metadata = await this.#keyOperations.getKeyMetadata();
+            description =
+                metadata.keyType === "EC"
+                    ? { type: "ec", namedCurve: metadata.namedCurve }
+                    : { type: "rsa", modulusLength: metadata.modulusLength * 8 };
+        } else {
+            const privateKey = await this.#host.getPrivateKey();
+            if (this.isDefault) {
+                this.#warnWhenKeyIsNotTheOneAskedFor(privateKey);
+            }
+            description = describePrivateKey(privateKey);
         }
-        this.#warnWhenKeyIsNotTheOneAskedFor(await this.#host.getPrivateKey());
+        if (this.isDefault) {
+            // the key that is there is kept as it is: its certificate type follows from it
+            this.#certificateType = certificateTypeOfKey(description);
+        } else if (!keyFitsCertificateType(this.certificateType, description)) {
+            // a slot is for one certificate type: another key in it is an error, not a warning
+            const where = this.ownsDiskKey
+                ? `the file ${this.privateKey}`
+                : "the key that 'privateKeyProvider' or 'keyOperations' gives";
+            throw new Error(
+                `CertificateManager: the slot ${this.certificateType} needs ${keyInWords(this.keyAlgorithm)}, and ${where} is ${keyInWords(description)}. ` +
+                    (this.ownsDiskKey
+                        ? "Remove that file to let the store make a new key, or put a key of that type in it."
+                        : "Give a key of that type, or use the certificate type of that key.")
+            );
+        }
+        this.#ready = true;
     }
 
     /**
@@ -470,8 +626,7 @@ export class CertificateSlot {
         if (!this.#privateKeyProvider && !this.#keyOperations && !fs.existsSync(this.privateKey)) {
             throw new Error(`Cannot find private key ${this.privateKey}`);
         }
-        let certificateFilename = path.join(this.#host.rootDir, "own/certs/self_signed_certificate.pem");
-        certificateFilename = params.outputFile || certificateFilename;
+        const certificateFilename = params.outputFile || this.certificateFile;
 
         // a copy, not an in-place mutation: the caller's object must never
         // end up holding the resolved private key material
@@ -507,9 +662,45 @@ export class CertificateSlot {
             // compose a file name for the request
             const now = new Date();
             const today = `${now.toISOString().slice(0, 10)}_${now.getTime()}`;
-            const certificateSigningRequestFilename = path.join(this.#host.rootDir, "own/certs", `certificate_${today}.csr`);
+            const certificateSigningRequestFilename = path.join(this.#host.ownCertFolder, `certificate_${today}.csr`);
             await createCertificateSigningRequestAsync(certificateSigningRequestFilename, _params);
             return certificateSigningRequestFilename;
         });
+    }
+
+    /** The certificate of this slot and its issuers, as its file holds them; empty when the slot has no certificate. */
+    public async getCertificateChain(): Promise<Certificate[]> {
+        if (!fs.existsSync(this.certificateFile)) {
+            return [];
+        }
+        return await readCertificateChainAsync(this.certificateFile);
+    }
+
+    /** The certificate of this slot, read and explored one time; undefined when the slot is empty. */
+    async #exploreCertificate() {
+        const [certificate] = await this.getCertificateChain();
+        return certificate ? exploreCertificate(certificate) : undefined;
+    }
+
+    /** The end date of the certificate of this slot, or undefined when the slot is empty. */
+    public async getExpirationDate(): Promise<Date | undefined> {
+        return (await this.#exploreCertificate())?.tbsCertificate.validity.notAfter;
+    }
+
+    /** What the slot holds now. */
+    public async getStatus(): Promise<CertificateSlotStatus> {
+        const info = await this.#exploreCertificate();
+        if (!info) {
+            return "empty";
+        }
+        const now = Date.now();
+        const { notBefore, notAfter } = info.tbsCertificate.validity;
+        if (notAfter.getTime() <= now) {
+            return "expired";
+        }
+        if (notBefore.getTime() > now) {
+            return "notYetValid";
+        }
+        return isSelfSignedInfo(info) ? "selfSigned" : "issued";
     }
 }

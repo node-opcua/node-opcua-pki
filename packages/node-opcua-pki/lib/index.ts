@@ -56,6 +56,25 @@ export {
 } from "./ca/core/certificate_authority_core.js";
 export * from "./misc/subject.js";
 export * from "./pki/certificate_manager.js";
+export type {
+    CertificateSlot,
+    CertificateSlotOf,
+    CertificateSlotOptions,
+    CertificateSlotOptionsOf,
+    CertificateSlotStatus
+} from "./pki/certificate_slot_types.js";
+export {
+    type ApplicationCertificateType,
+    applicationCertificateTypes,
+    type EccApplicationCertificateType,
+    isApplicationCertificateType,
+    type KeyOperationsOf,
+    type KeyTypeOf,
+    keyTypeOfCertificateType,
+    listApplicationCertificateTypes,
+    type ModulusLengthOf,
+    type RsaApplicationCertificateType
+} from "./pki/certificate_types.js";
 export * from "./pki/toolbox_pfx.js";
 export * from "./toolbox/common.js";
 export { install_prerequisite } from "./toolbox/with_openssl/install_prerequisite.js";

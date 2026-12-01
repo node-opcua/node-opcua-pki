@@ -253,6 +253,66 @@ generate: a private key that is already in the store is kept as it is, and
 form of the RSA case. The `pki` command-line tool has no flag for an elliptic
 curve key yet.
 
+#### One certificate for each certificate type (experimental)
+
+An OPC UA application can have more than one certificate: one with an RSA
+key for the RSA security policies, and one with a key on an elliptic curve
+for the ECC ones. A store has a **slot** for each certificate type. A slot is
+one private key and the certificate that goes with it. The trust list of the
+store is for all its slots.
+
+```typescript
+const cm = new CertificateManager({
+    location: "./my_pki",
+    slots: [{ certificateType: "EccNistP256" }], // one more slot, next to the key of always
+});
+await cm.initialize(); // makes the key of each slot that has none
+
+cm.slots.map((slot) => slot.certificateType); // ["RsaSha256", "EccNistP256"]
+
+const slot = cm.getSlot("EccNistP256"); // typed by its certificate type
+if (slot) {
+    await slot.getStatus(); // "empty": a key, and no certificate yet
+
+    await slot.createSelfSignedCertificate({
+        applicationUri: "urn:my-application",
+        subject: "CN=MyApplication",
+        dns: ["localhost"],
+        startDate: new Date(),
+        validity: 365,
+    });
+    await slot.getStatus(); // "selfSigned"
+    await slot.getExpirationDate(); // the end date of its certificate
+    await slot.getCertificateChain(); // the certificate, in DER form
+
+    const csrFile = await slot.createCertificateRequest({ applicationUri: "urn:my-application", subject: "CN=MyApplication" });
+
+    // the key, as an object that can use it and cannot give it
+    const operations = slot.getKeyOperations(); // IEcKeyOperations: the compiler knows it
+}
+```
+
+The certificate types are `RsaMin`, `RsaSha256`, `EccNistP256`,
+`EccNistP384`, `EccBrainpoolP256r1` and `EccBrainpoolP384r1`: the names
+of OPC 10000-12, less the ending `ApplicationCertificateType`. The type says
+which key the slot generates, so there is no `keyAlgorithm` to give. An RSA
+type takes a `modulusLength` of its sizes.
+
+- `cm.getSlot(type)` gives a slot whose key operations are those of an RSA
+  key or of a key on a curve, as the type says. In a loop over `cm.slots`,
+  test `slot.keyType` (`"rsa"` or `"ec"`).
+- `await cm.ensureSlot(type)` gives the slot, and adds it when it is not
+  there.
+- The key that a store always had is its first slot. Its type is read from
+  its key, and the methods of `CertificateManager` itself (`getPrivateKey`,
+  `createCertificateRequest`, ...) are for that slot, as before.
+- Each added slot has a folder under `own/`, for example
+  `own/ecc-nistP256/private/private_key.pem`.
+- A slot takes `privateKeyPassphrase`, `privateKeyProvider` or
+  `keyOperations` (a key in an HSM), as the store does for its first key.
+- A value that comes from a file is checked with
+  `isApplicationCertificateType(value)`.
+
 See also [Private Key Protection](./docs/private-key-protection.md) for the
 opt-in `privateKeyPassphrase` / `privateKeyProvider` options and the threat
 model.
