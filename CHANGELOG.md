@@ -3,6 +3,13 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+# [7.4.0](https://github.com/node-opcua/node-opcua-pki/compare/v7.3.1...v7.4.0) (2026-12-03)
+
+### Features
+
+* a slot reads its private key file again with forgetPrivateKey ([18b1462](https://github.com/node-opcua/node-opcua-pki/commit/18b1462701f9e2da3df9277ad72a8626ae2da5e2))
+
+
 ## [7.3.1](https://github.com/node-opcua/node-opcua-pki/compare/v7.3.0...v7.3.1) (2026-12-02)
 
 **Note:** Version bump only for package node-opcua-pki-project
