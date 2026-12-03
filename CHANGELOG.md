@@ -3,6 +3,13 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## [7.4.1](https://github.com/node-opcua/node-opcua-pki/compare/v7.4.0...v7.4.1) (2026-12-03)
+
+### Bug Fixes
+
+* update node-opcua-crypto to 6.8.0 ([3810d00](https://github.com/node-opcua/node-opcua-pki/commit/3810d006d3245ceed3bf76e518a316e3a881bb90))
+
+
 # [7.4.0](https://github.com/node-opcua/node-opcua-pki/compare/v7.3.1...v7.4.0) (2026-12-03)
 
 ### Features
