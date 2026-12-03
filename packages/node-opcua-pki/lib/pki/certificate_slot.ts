@@ -300,7 +300,7 @@ export class CertificateSlotImpl {
 
     /**
      * The slot as a caller of the store gets it: the public members only.
-     * The members that prepare and forget the key stay with the store.
+     * The members that prepare the key stay with the store.
      */
     public toPublicSlot(): CertificateSlot {
         if (!this.#publicSlot) {
@@ -331,6 +331,7 @@ export class CertificateSlotImpl {
                 isPrivateKeyOpaque: () => slot.isPrivateKeyOpaque(),
                 getKeyOperations: () => slot.getKeyOperations(),
                 getPrivateKeyDescription: () => slot.getPrivateKeyDescription(),
+                forgetPrivateKey: () => slot.forgetPrivateKey(),
                 createSelfSignedCertificate: (params: CreateSelfSignCertificateParam1) => slot.createSelfSignedCertificate(params),
                 createCertificateRequest: (params: CreateSelfSignCertificateParam) => slot.createCertificateRequest(params),
                 getCertificateChain: () => slot.getCertificateChain(),

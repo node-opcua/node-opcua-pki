@@ -311,13 +311,7 @@ describe("CertificateManager with a slot for each certificate type", function (t
         await withStore({ location, slots: [{ certificateType: "EccNistP256" }] }, async (store) => {
             for (const slot of store.slots) {
                 const members = slot as unknown as Record<string, unknown>;
-                for (const kept of [
-                    "prepareKeyUnderLock",
-                    "forgetPrivateKey",
-                    "readPrivateKey",
-                    "restrictKeyFilePermissions",
-                    "probePrivateKey"
-                ]) {
+                for (const kept of ["prepareKeyUnderLock", "readPrivateKey", "restrictKeyFilePermissions", "probePrivateKey"]) {
                     should(members[kept]).eql(undefined);
                 }
                 should(Object.isFrozen(slot)).eql(true);

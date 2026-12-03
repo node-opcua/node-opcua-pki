@@ -310,6 +310,10 @@ type takes a `modulusLength` of its sizes.
   `own/ecc-nistP256/private/private_key.pem`.
 - A slot takes `privateKeyPassphrase`, `privateKeyProvider` or
   `keyOperations` (a key in an HSM), as the store does for its first key.
+- A slot keeps the private key that it has read. When a program replaces the key file of a slot,
+  for example to renew a certificate with a new key, it calls `slot.forgetPrivateKey()`. The next use
+  reads the file again. The objects from `slot.getKeyOperations()` stay valid and use the new key at
+  their next call. A slot whose key is outside the store (`keyOperations`) is not changed by this call.
 - A value that comes from a file is checked with
   `isApplicationCertificateType(value)`.
 

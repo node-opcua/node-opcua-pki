@@ -10,6 +10,7 @@ export interface CertificateSlotOf<T extends ApplicationCertificateType> {
     isPrivateKeyOpaque(): boolean;
     getKeyOperations(): KeyOperationsOf<T>;
     getPrivateKeyDescription(): Promise<PrivateKeyDescription>;
+    forgetPrivateKey(): void;
     createSelfSignedCertificate(params: CreateSelfSignCertificateParam1): Promise<void>;
     createCertificateRequest(params: CreateSelfSignCertificateParam): Promise<Filename>;
     getCertificateChain(): Promise<Certificate[]>;

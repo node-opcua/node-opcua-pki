@@ -77,6 +77,16 @@ export interface CertificateSlotOf<T extends ApplicationCertificateType> {
     getKeyOperations(): KeyOperationsOf<T>;
     /** What the key is, read from the key itself. */
     getPrivateKeyDescription(): Promise<PrivateKeyDescription>;
+    /**
+     * Makes the slot read its private key file again. The slot keeps the key
+     * that it read from {@link privateKey}. After a program replaces that
+     * file, for example when a certificate is renewed with a new key, call
+     * this method: the next use reads the file again. The objects that
+     * {@link getKeyOperations} gave stay valid, and use the new key at their
+     * next call. It has no effect on a slot whose key is outside the store
+     * (the `keyOperations` option).
+     */
+    forgetPrivateKey(): void;
     /** Makes a self-signed certificate with the key of this slot, in {@link certificateFile} when no `outputFile` is given. */
     createSelfSignedCertificate(params: CreateSelfSignCertificateParam1): Promise<void>;
     /** Makes a certificate signing request with the key of this slot, and gives the path of its file. */
