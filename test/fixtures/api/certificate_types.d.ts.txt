@@ -39,6 +39,7 @@ export type RsaApplicationCertificateType = {
 }[ApplicationCertificateType];
 export type EccApplicationCertificateType = Exclude<ApplicationCertificateType, RsaApplicationCertificateType>;
 export type KeyOperationsOf<T extends ApplicationCertificateType> = KeyTypeOf<T> extends "ec" ? IEcKeyOperations : IKeyOperations;
+export type StoreKeyOperations = IKeyOperations | IEcKeyOperations;
 export type ModulusLengthOf<T extends RsaApplicationCertificateType> = (typeof applicationCertificateTypes)[T]["modulusLengths"][number];
 export declare function isApplicationCertificateType(value: unknown): value is ApplicationCertificateType;
 export declare function listApplicationCertificateTypes(): ApplicationCertificateType[];

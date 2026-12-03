@@ -11,7 +11,6 @@ import fs from "node:fs";
 import path from "node:path";
 import {
     type AnyCurvePrivateKeyAlgorithm,
-    type AnyKeyOperations,
     type CaSigner,
     type Certificate,
     caSignerFromAnyKeyOperations,
@@ -58,7 +57,8 @@ import {
     type ApplicationCertificateType,
     applicationCertificateTypes,
     certificateTypeOfKey,
-    keyFitsCertificateType
+    keyFitsCertificateType,
+    type StoreKeyOperations
 } from "./certificate_types.js";
 import { isSelfSignedInfo } from "./self_signed.js";
 
@@ -99,7 +99,7 @@ export interface CertificateSlotSettings {
     keyAlgorithmWasGiven: boolean;
     privateKeyPassphrase?: PrivateKeyPassphrase;
     privateKeyProvider?: PrivateKeyProvider;
-    keyOperations?: AnyKeyOperations;
+    keyOperations?: StoreKeyOperations;
     /**
      * The certificate type of the slot. The slot of the key that a store
      * always had gives none: its type is read from its key at the start.
@@ -135,7 +135,7 @@ export class CertificateSlotImpl {
     #ready = false;
     readonly #privateKeyPassphrase?: PrivateKeyPassphrase;
     readonly #privateKeyProvider?: PrivateKeyProvider;
-    readonly #keyOperations?: AnyKeyOperations;
+    readonly #keyOperations?: StoreKeyOperations;
     /** The stable lazy wrap handed out by {@link getKeyOperations} for non-opaque configurations. */
     #lazyLocalKeyOperations?: IKeyOperations;
     /** The stable lazy wrap handed out by {@link getEcKeyOperations} for non-opaque configurations. */

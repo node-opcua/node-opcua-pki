@@ -42,7 +42,7 @@ export interface CertificateManagerOptions {
     disableFileWatchers?: boolean;
     privateKeyPassphrase?: PrivateKeyPassphrase;
     privateKeyProvider?: PrivateKeyProvider;
-    keyOperations?: AnyKeyOperations;
+    keyOperations?: StoreKeyOperations;
     slots?: CertificateSlotOptions[];
 }
 export interface CreateSelfSignCertificateParam1 extends CreateSelfSignCertificateParam {

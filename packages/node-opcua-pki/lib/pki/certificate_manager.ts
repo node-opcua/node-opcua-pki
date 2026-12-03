@@ -15,7 +15,6 @@ import chalk from "chalk";
 import chokidar, { type FSWatcher as ChokidarFSWatcher, type ChokidarOptions } from "chokidar";
 import {
     type AnyCurvePrivateKeyAlgorithm,
-    type AnyKeyOperations,
     asn1,
     type Certificate,
     type CertificateInternals,
@@ -64,7 +63,8 @@ import {
     applicationCertificateTypes,
     isApplicationCertificateType,
     keyAlgorithmOfCertificateType,
-    listApplicationCertificateTypes
+    listApplicationCertificateTypes,
+    type StoreKeyOperations
 } from "./certificate_types.js";
 import { isSelfSignedInfo } from "./self_signed.js";
 import _simple_config_template from "./templates/simple_config_template.cnf.js";
@@ -378,7 +378,7 @@ export interface CertificateManagerOptions {
      *   `privateKeyPassphrase` — both describe key *material*, which an
      *   opaque configuration does not have.
      */
-    keyOperations?: AnyKeyOperations;
+    keyOperations?: StoreKeyOperations;
     /**
      * More slots of this store, one for each certificate type: a second
      * private key, and the certificate that goes with it, next to the key

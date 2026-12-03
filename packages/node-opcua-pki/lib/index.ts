@@ -73,7 +73,8 @@ export {
     keyTypeOfCertificateType,
     listApplicationCertificateTypes,
     type ModulusLengthOf,
-    type RsaApplicationCertificateType
+    type RsaApplicationCertificateType,
+    type StoreKeyOperations
 } from "./pki/certificate_types.js";
 export * from "./pki/toolbox_pfx.js";
 export * from "./toolbox/common.js";

@@ -64,6 +64,13 @@ export type EccApplicationCertificateType = Exclude<ApplicationCertificateType, 
  */
 export type KeyOperationsOf<T extends ApplicationCertificateType> = KeyTypeOf<T> extends "ec" ? IEcKeyOperations : IKeyOperations;
 
+/**
+ * The opaque key operations a certificate store takes: those of an RSA key
+ * or of a key on an elliptic curve. node-opcua-crypto's `AnyKeyOperations`
+ * also has EdDSA keys, which a store does not have yet.
+ */
+export type StoreKeyOperations = IKeyOperations | IEcKeyOperations;
+
 /** The key sizes, in bits, that an RSA certificate type takes. @experimental */
 export type ModulusLengthOf<T extends RsaApplicationCertificateType> =
     (typeof applicationCertificateTypes)[T]["modulusLengths"][number];
