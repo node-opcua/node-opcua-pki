@@ -12,7 +12,7 @@
 import { createPrivateKey, webcrypto } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { convertPEMtoDER, readCertificate, x509 } from "node-opcua-crypto";
+import { readCertificateChain, x509 } from "node-opcua-crypto";
 import { CertificateAuthority, CertificateManager, type KeySize, VerificationStatus } from "node-opcua-pki";
 import should from "should";
 
@@ -169,7 +169,12 @@ describe("verifyCertificate: trust through a two-level chain", function (this: M
             startDate: new Date(),
             validity: 365
         });
-        const endEntity = readCertificate(endEntityFile);
+        // signCertificateRequest appends the CA chain to the certificate file
+        // (leaf first). Read each certificate as its own DER buffer: since
+        // @peculiar/x509 v3, new X509Certificate() refuses a buffer that
+        // carries trailing certificates ("Unexpected data after the ASN.1
+        // structure"), where v2 silently parsed the first one only.
+        const [endEntity] = readCertificateChain(endEntityFile);
 
         const algorithm = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" };
         const pkcs8 = createPrivateKey(fs.readFileSync(holder.privateKey, "utf-8")).export({ type: "pkcs8", format: "der" });
@@ -197,7 +202,7 @@ describe("verifyCertificate: trust through a two-level chain", function (this: M
             },
             webcrypto as Crypto
         );
-        return { forged: Buffer.from(forged.rawData), endEntity: convertPEMtoDER(fs.readFileSync(endEntityFile, "utf-8")) };
+        return { forged: Buffer.from(forged.rawData), endEntity };
     }
 
     it("refuses a certificate signed by an end-entity certificate of a trusted CA, presented with it as a chain", async () => {
