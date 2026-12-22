@@ -603,6 +603,52 @@ function _isIssuerInfo(info: CertificateInternals): boolean {
 }
 
 /**
+ * Extension OIDs that verifyCertificate processes, or that carry no
+ * constraint on the use of the certificate. RFC 5280 4.2: a system that
+ * uses a certificate must reject it when it has a critical extension that
+ * the system does not recognize. nameConstraints, policyConstraints,
+ * policyMappings and inhibitAnyPolicy are not in the set: the verifier
+ * does not process them.
+ */
+const KNOWN_EXTENSION_OIDS: ReadonlySet<string> = new Set([
+    // processed by the verifier: basicConstraints, keyUsage, extKeyUsage
+    "2.5.29.19",
+    "2.5.29.15",
+    "2.5.29.37",
+    // names and key identifiers: subjectAltName, issuerAltName, subjectKeyIdentifier, authorityKeyIdentifier
+    "2.5.29.17",
+    "2.5.29.18",
+    "2.5.29.14",
+    "2.5.29.35",
+    // revocation and issuer location: cRLDistributionPoints, authorityInfoAccess
+    "2.5.29.31",
+    "1.3.6.1.5.5.7.1.1",
+    // certificatePolicies: any policy is accepted (the anyPolicy initial set of RFC 5280 6.1.1)
+    "2.5.29.32"
+]);
+
+/**
+ * The OID of the first critical extension of `certificate` that the
+ * verifier does not recognize (RFC 5280 4.2), or null when there is none.
+ * A certificate that @peculiar/x509 cannot parse gives null: the other
+ * checks of the verifier handle it as before.
+ */
+function findUnknownCriticalExtension(certificate: Certificate): string | null {
+    try {
+        const der = coerceCertificateChain(certificate)[0];
+        const parsed = new x509.X509Certificate(new Uint8Array(der));
+        for (const extension of parsed.extensions) {
+            if (extension.critical && !KNOWN_EXTENSION_OIDS.has(extension.type)) {
+                return extension.type;
+            }
+        }
+        return null;
+    } catch (_err) {
+        return null;
+    }
+}
+
+/**
  * Whether `certificate` may sign a certificate that has `subordinateCAs`
  * CA certificates between the two of them (RFC 5280 4.2.1.9): it must
  * assert basicConstraints cA, its keyUsage, when present, must include
@@ -1381,6 +1427,13 @@ export class CertificateManager extends EventEmitter {
         }
         const chain = coerceCertificateChain(certificateOrChain);
         debugLog("NB CERTIFICATE IN CHAIN = ", chain.length);
+        // RFC 5280 4.2: refuse a critical extension that is not recognized.
+        // The issuers come back through this function, so they get the same check.
+        const unknownCriticalExtension = findUnknownCriticalExtension(chain[0]);
+        if (unknownCriticalExtension) {
+            debugLog("certificate has an unknown critical extension", unknownCriticalExtension);
+            return VerificationStatus.BadCertificateInvalid;
+        }
         const info = exploreCertificate(chain[0]);
 
         let hasValidIssuer = false;
