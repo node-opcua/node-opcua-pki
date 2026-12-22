@@ -41,7 +41,7 @@
     "author": "Etienne Rossignon",
     "license": "MIT",
     "devDependencies": {
-        "@biomejs/biome": "^2.6.11",
+        "@biomejs/biome": "^2.6.12",
         "@types/byline": "^4.2.36",
         "@types/command-line-args": "^5.2.3",
         "@types/command-line-usage": "^5.0.4",
