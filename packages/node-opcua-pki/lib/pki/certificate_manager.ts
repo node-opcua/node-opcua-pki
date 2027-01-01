@@ -76,7 +76,6 @@ import _simple_config_template from "./templates/simple_config_template.cnf.js";
  *
  */
 const configurationFileSimpleTemplate: string = _simple_config_template;
-const fsWriteFile = fs.promises.writeFile;
 
 interface Entry {
     certificate: Certificate;
@@ -1305,6 +1304,59 @@ export class CertificateManager extends EventEmitter {
     }
 
     /**
+     * Record that a certificate was found untrusted by an automatic check.
+     *
+     * Unlike rejectCertificate(), which is an administrator's decision, this
+     * never moves a certificate out of the trusted folder. The verdict of the
+     * caller can be out of date: the certificate may have been trusted while
+     * this call waited for the lock, by this manager or by another one on the
+     * same folder. The disk is checked under the lock, because the in-memory
+     * index follows the other writers with a delay.
+     *
+     * @returns "trusted" when the certificate is trusted by now, else "rejected"
+     */
+    public async recordUntrustedCertificate(certificateOrChain: Certificate | Certificate[]): Promise<"rejected" | "trusted"> {
+        return await this.withLock2(async () => {
+            const chain = coerceCertificateChain(certificateOrChain);
+            const certificate = chain[0];
+            const fingerprint = makeFingerprint(certificate);
+            await this.#readCertificates();
+            const { rejected, trusted } = this.#thumbs;
+            const rejectedEntry = rejected.get(fingerprint);
+            if (rejectedEntry && fs.existsSync(rejectedEntry.filename)) {
+                return "rejected";
+            }
+            const filename = await this.#findCertificateFile(this.trustedFolder, fingerprint, trusted.get(fingerprint)?.filename);
+            if (filename) {
+                rejected.delete(fingerprint);
+                trusted.set(fingerprint, { certificate, filename });
+                return "trusted";
+            }
+            trusted.delete(fingerprint);
+            const rejectedFilename = safeStoreJoin(this.rejectedFolder, `${buildIdealCertificateName(certificate)}.pem`);
+            await fs.promises.writeFile(rejectedFilename, toPem(chain, "CERTIFICATE"));
+            rejected.set(fingerprint, { certificate, filename: rejectedFilename });
+            return "rejected";
+        });
+    }
+
+    /** Find on disk the file that holds a certificate, whatever its name. */
+    async #findCertificateFile(folder: string, fingerprint: Thumbprint, hint?: string): Promise<string | null> {
+        const files = (await fs.promises.readdir(folder)).map((f) => path.join(folder, f));
+        for (const file of hint ? [hint, ...files] : files) {
+            try {
+                const [leaf] = await readCertificateChainAsync(file);
+                if (leaf && makeFingerprint(leaf) === fingerprint) {
+                    return file;
+                }
+            } catch (_err) {
+                // not a certificate, or gone in the meantime
+            }
+        }
+        return null;
+    }
+
+    /**
      * Move a certificate to the trusted store.
      * If the certificate was previously rejected, it will be removed from the rejected folder.
      * @param certificateOrChain - the DER-encoded certificate or certificate chain
@@ -1373,7 +1425,6 @@ export class CertificateManager extends EventEmitter {
     ): Promise<"Good" | "BadCertificateUntrusted" | "BadCertificateInvalid"> {
         try {
             const chain = coerceCertificateChain(certificateOrCertificateChain);
-            const leafCertificate = chain[0];
             if (chain.length < 1) {
                 return "BadCertificateInvalid";
             }
@@ -1404,11 +1455,9 @@ export class CertificateManager extends EventEmitter {
                     return "BadCertificateInvalid";
                 }
 
-                const filename = safeStoreJoin(this.rejectedFolder, `${buildIdealCertificateName(leafCertificate)}.pem`);
-                debugLog("certificate has never been seen before and is now rejected (untrusted) ", filename);
-
-                await fsWriteFile(filename, toPem(chain, "CERTIFICATE"));
-                this.#thumbs.rejected.set(fingerprint, { certificate: leafCertificate, filename });
+                if ((await this.recordUntrustedCertificate(chain)) === "trusted") {
+                    return "Good";
+                }
             }
             return "BadCertificateUntrusted";
         } catch (_err) {
