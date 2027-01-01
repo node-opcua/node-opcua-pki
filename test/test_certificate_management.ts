@@ -524,9 +524,11 @@ describe("CertificateManager - hasIssuer, removeTrustedCertificate, removeIssuer
             const destFile = path.join(cm.trustedFolder, "externally_added.der");
             fs.writeFileSync(destFile, ownCert[0]);
 
-            // Before reload: CM doesn't know about it
+            // Before reload: the index doesn't know about it, but the file is
+            // found on disk, and no copy is written to the rejected folder
             const statusBefore = await cm.isCertificateTrusted(ownCert[0]);
-            statusBefore.should.eql("BadCertificateUntrusted");
+            statusBefore.should.eql("Good");
+            fs.readdirSync(cm.rejectedFolder).length.should.eql(0);
 
             // After reload: CM picks it up
             await cm.reloadCertificates();
