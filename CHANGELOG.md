@@ -3,6 +3,13 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## [7.4.6](https://github.com/node-opcua/node-opcua-pki/compare/v7.4.5...v7.4.6) (2027-01-01)
+
+### Bug Fixes
+
+* **certificate-manager:** an automatic check never takes trust away ([1f800cd](https://github.com/node-opcua/node-opcua-pki/commit/1f800cdd93485a858cceee9be5cc224341e01e5c))
+
+
 ## [7.4.5](https://github.com/node-opcua/node-opcua-pki/compare/v7.4.4...v7.4.5) (2026-12-31)
 
 ### Bug Fixes
